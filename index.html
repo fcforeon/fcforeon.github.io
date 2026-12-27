@@ -346,6 +346,8 @@
               <option value="assists">어시스트순</option>
               <option value="appearances">출전순</option>
               <option value="wins">승순</option>
+              <option value="draws">무순</option>
+              <option value="losses">패순</option>
               <option value="winRate">승률순</option>
               <option value="goalRate">득점률순</option>
               <option value="assistRate">도움률순</option>
@@ -1641,6 +1643,20 @@
     </div>
   </div>
 
+  <!-- 투표 현황 팝업 모달 -->
+  <div id="voteStatusModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/50 p-4 overflow-x-hidden" role="dialog" aria-modal="true" aria-labelledby="voteStatusModalTitle">
+    <div class="bg-white rounded-2xl w-full max-w-lg max-h-[86vh] flex flex-col shadow-xl overflow-hidden">
+      <div class="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-emerald-900 text-white shrink-0">
+        <div>
+          <h3 id="voteStatusModalTitle" class="text-base font-bold">투표 현황</h3>
+          <p id="voteStatusModalSub" class="text-[11px] text-emerald-100/90 mt-0.5"></p>
+        </div>
+        <button id="closeVoteStatusModalBtn" type="button" class="text-emerald-100 hover:text-white text-xl leading-none px-1 cursor-pointer" aria-label="닫기">&times;</button>
+      </div>
+      <div id="voteStatusModalBody" class="p-4 overflow-y-auto space-y-3 text-xs"></div>
+    </div>
+  </div>
+
   <div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-xs font-medium px-4 py-2.5 rounded-full shadow-lg opacity-0 pointer-events-none transition-opacity duration-200 z-50"></div>
 
   <script>
@@ -1709,10 +1725,11 @@
     }
 
     function getCurrentPlayerPeriodTeamLabels() {
-      const pSel = document.getElementById('playerPeriodFilterSelect');
-      const val = pSel ? pSel.value : 'ALL';
-      if (!val || val === 'ALL' || val === 'all') return ['팀 A', '팀 B'];
-      // format could be 'quarter:2026-Q4' or '2026-Q4' or 'month:2027-01'
+      const modeSel = document.getElementById('periodModeSelect');
+      const valSel = document.getElementById('periodValueSelect');
+      const mode = modeSel ? modeSel.value : 'quarter';
+      const val = valSel ? valSel.value : 'ALL';
+      if (!val || val === 'ALL' || val === 'all' || mode === 'year') return ['팀 A', '팀 B'];
       const clean = String(val).replace(/^(quarter|month|year):/, '');
       if (/^\d{4}$/.test(clean)) return ['팀 A', '팀 B'];
       return getTeamLabelsForQuarter(clean);
@@ -2384,7 +2401,7 @@
       const periodValue = document.getElementById('periodValueSelect').value;
       const matchTypeFilter = document.getElementById('playerMatchTypeFilterSelect').value;
 
-      const hideTeamCol = (periodMode === 'year') || (matchTypeFilter !== 'internal');
+      const hideTeamCol = (periodMode === 'year') || (matchTypeFilter !== 'internal' && matchTypeFilter !== 'cup');
       const teamFilterEl = document.getElementById('teamFilterSelect');
       if (hideTeamCol) teamFilterEl.classList.add('hidden');
       else teamFilterEl.classList.remove('hidden');
@@ -3320,9 +3337,55 @@
       const d = parseInt(parts[2], 10);
       if (!y || !m || !d) return null;
       const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0=일, 1=월 ... 6=토
-      const diffToPrevSunday = dow === 0 ? 7 : dow;
-      // 경기일 전주 일요일 12:00 KST (+09:00) = UTC 03:00
-      return Date.UTC(y, m - 1, d - diffToPrevSunday, 3, 0, 0);
+      if (dow === 0 || dow === 6) {
+        // 주말(토·일): 전주 수요일 12:00 KST (= UTC 03:00) -> 토: d-10, 일: d-11
+        const diffToPrevWed = dow === 6 ? 10 : 11;
+        return Date.UTC(y, m - 1, d - diffToPrevWed, 3, 0, 0);
+      }
+      // 평일(월~금): 전주 일요일 12:00 KST (= UTC 03:00)
+      return Date.UTC(y, m - 1, d - dow, 3, 0, 0);
+    }
+
+    function getScheduleStartUtcMs(dateStr, timeStr) {
+      const parts = String(dateStr || '').trim().split('-');
+      if (parts.length !== 3) return null;
+      const y = parseInt(parts[0], 10);
+      const m = parseInt(parts[1], 10);
+      const d = parseInt(parts[2], 10);
+      if (!y || !m || !d) return null;
+      let sh = 23;
+      let sm = 59;
+      const tPart = String(timeStr || '').split(/[\s~\-–—]/).filter((x) => x.includes(':'))[0];
+      if (tPart) {
+        const hm = tPart.split(':');
+        const hh = parseInt(hm[0], 10);
+        const mm = parseInt(hm[1], 10);
+        if (!Number.isNaN(hh) && hh >= 0 && hh <= 23) {
+          sh = hh;
+          sm = (!Number.isNaN(mm) && mm >= 0 && mm <= 59) ? mm : 0;
+        }
+      }
+      return Date.UTC(y, m - 1, d, sh - 9, sm, 0);
+    }
+
+    function getScheduleVoteCloseUtcMs(dateStr, timeStr, customCloseStr) {
+      const customCloseMs = parseKstDateTimeToUtcMs(customCloseStr);
+      if (customCloseMs) return customCloseMs;
+      const parts = String(dateStr || '').trim().split('-');
+      if (parts.length !== 3) return null;
+      const y = parseInt(parts[0], 10);
+      const m = parseInt(parts[1], 10);
+      const d = parseInt(parts[2], 10);
+      if (!y || !m || !d) return null;
+      const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0=일, 6=토
+      if (dow === 0 || dow === 6) {
+        // 주말(토·일): 전날 23:00 KST (= UTC 14:00)
+        return Date.UTC(y, m - 1, d - 1, 14, 0, 0);
+      }
+      const startMs = getScheduleStartUtcMs(dateStr, timeStr);
+      if (!startMs) return null;
+      // 평일(월~금): 당일 모임 시작 2시간 전
+      return startMs - 2 * 60 * 60 * 1000;
     }
 
     function formatVoteOpenLabel(openUtcMs) {
@@ -3402,28 +3465,9 @@
     }
 
     function isScheduleVoteClosed(dateStr, timeStr, customCloseStr) {
-      const customCloseMs = parseKstDateTimeToUtcMs(customCloseStr);
-      if (customCloseMs) return Date.now() >= customCloseMs;
-      const parts = String(dateStr || '').trim().split('-');
-      if (parts.length !== 3) return false;
-      const y = parseInt(parts[0], 10);
-      const m = parseInt(parts[1], 10);
-      const d = parseInt(parts[2], 10);
-      if (!y || !m || !d) return false;
-      let sh = 23;
-      let sm = 59;
-      const tPart = String(timeStr || '').split(/[\s~\-–—]/).filter((x) => x.includes(':'))[0];
-      if (tPart) {
-        const hm = tPart.split(':');
-        const hh = parseInt(hm[0], 10);
-        const mm = parseInt(hm[1], 10);
-        if (!Number.isNaN(hh) && hh >= 0 && hh <= 23) {
-          sh = hh;
-          sm = (!Number.isNaN(mm) && mm >= 0 && mm <= 59) ? mm : 0;
-        }
-      }
-      const deadlineUtcMs = Date.UTC(y, m - 1, d, sh - 9, sm, 0); // 경기 당일 시작 시각 KST
-      return Date.now() >= deadlineUtcMs;
+      const closeMs = getScheduleVoteCloseUtcMs(dateStr, timeStr, customCloseStr);
+      if (!closeMs) return false;
+      return Date.now() >= closeMs;
     }
 
     function getRegularRoundMap() {
@@ -4315,7 +4359,7 @@
       if (savedList.length === 0) return 0;
       let count = 0;
       savedList.forEach((f) => {
-        const q = Math.max(1, Math.min(5, Number(f.quarter) || 1));
+        const q = Math.max(1, Math.min(10, Number(f.quarter) || 1));
         const tName = String(f.team || '');
         const side = (tName.includes('동철') || tName === '2팀' || tName === 'B') ? 'B' : 'A';
         const slots = f.slots || {};
@@ -5790,7 +5834,7 @@
       lines.forEach((line) => {
         const qMatch = line.match(/^(\d)\s*쿼터/);
         if (qMatch) {
-          curQ = Math.max(1, Math.min(5, parseInt(qMatch[1], 10)));
+          curQ = Math.max(1, Math.min(10, parseInt(qMatch[1], 10)));
           qScoreA = 0; qScoreB = 0; qGoalsAddedA = 0; qGoalsAddedB = 0;
           const scInline = line.match(/(\d+)\s*:\s*(\d+)/);
           if (scInline) {
@@ -6112,7 +6156,22 @@
             teamBName: teamB,
             scoreA,
             scoreB,
-            note,
+            note: (() => {
+              const mt = document.getElementById('matchTypeInput')?.value || '';
+              const multiRow = document.getElementById('multiTeamNamesRow');
+              const isMulti = (mt === 'cup' || mt === 'external') && multiRow && !multiRow.classList.contains('hidden');
+              if (isMulti) {
+                const tag = `${teamA} vs ${teamB}`;
+                return note ? (note.includes(tag) ? note : `${tag} · ${note}`) : tag;
+              }
+              return note;
+            })(),
+            preserveSameDate: (() => {
+              const mt = document.getElementById('matchTypeInput')?.value || '';
+              const multiRow = document.getElementById('multiTeamNamesRow');
+              return (mt === 'cup' || mt === 'external') && Boolean(multiRow && !multiRow.classList.contains('hidden'));
+            })(),
+            matchupTag: `${teamA} vs ${teamB}`,
             teamAPlayers,
             teamBPlayers,
             events: eventsPayload,
@@ -8456,16 +8515,14 @@
       `;
     }
 
-    function renderScheduleVoteBlock(s, cat) {
-      if (!isScheduleVotingEnabled(s)) return '';
+    function computeScheduleVoteSummary(s, cat) {
       const voteKey = getScheduleVoteKey(s);
-      const limit = getScheduleQuota(cat, s.maxAttendanceCap);
+      const baseLimit = getScheduleQuota(cat, s.maxAttendanceCap);
       const allVotes = (Array.isArray(state.votes) ? state.votes : []).filter((v) => v.scheduleId === voteKey);
-      const user = getVoteUser();
-      const apiReady = Boolean(getVoteApiUrl());
-
       const captains = allVotes.filter((v) => v.status === '팀장참석');
+      const absentCaptains = allVotes.filter((v) => v.role === '팀장' && v.status === '불참');
       const absents = allVotes.filter((v) => v.status === '불참');
+      const staffList = allVotes.filter((v) => String(v.status || '').startsWith('운영지원'));
       const activeTeamVotes = allVotes.filter((v) => v.status === '참석' || v.status === '대기');
 
       const customList = Array.isArray(s.customTeams) && s.customTeams.length > 0
@@ -8473,187 +8530,175 @@
         : (typeof s.customTeams === 'string' && s.customTeams.trim() ? s.customTeams.split(',').map((x) => x.trim()).filter(Boolean) : []);
       const [sTeamA, sTeamB] = getTeamNamesForDate(s.date);
       const teamNamesSet = new Set(customList.length > 0 && (cat.includes('이벤트') || cat.includes('컵')) ? customList : [sTeamA, sTeamB]);
-      activeTeamVotes.forEach((v) => {
-        if (v.team) teamNamesSet.add(v.team);
-      });
+      activeTeamVotes.forEach((v) => { if (v.team) teamNamesSet.add(v.team); });
       const teamNames = Array.from(teamNamesSet);
 
-      const teamCardsHtml = teamNames.map((tName, idx) => {
-        const tAttending = activeTeamVotes
+      const teamMap = {};
+      teamNames.forEach((tName) => {
+        const capAbsent = absentCaptains.some((v) => v.team === tName);
+        const effLimit = baseLimit + (capAbsent ? 1 : 0);
+        const attending = activeTeamVotes
           .filter((v) => v.team === tName && v.status === '참석')
-          .sort((a, b) => (a.votedAt || '').localeCompare(b.votedAt || ''));
-        const tWaiting = activeTeamVotes
+          .sort((a, b) => (a.votedAt || '').localeCompare(b.votedAt || ''))
+          .map((v) => Object.assign({}, v, { crossPromoted: false }));
+        const waiting = activeTeamVotes
           .filter((v) => v.team === tName && v.status === '대기')
-          .sort((a, b) => (a.votedAt || '').localeCompare(b.votedAt || ''));
-        const isFull = tAttending.length >= limit;
-        const accentCls = 'border-slate-200/80 bg-white';
-        const titleCls = 'text-slate-900';
+          .sort((a, b) => (a.votedAt || '').localeCompare(b.votedAt || ''))
+          .map((v) => Object.assign({}, v));
+        // 팀장 불참으로 정원이 +1 되었으나 서버에 아직 대기로 남아있는 경우 자동 승급 표시
+        while (attending.length < effLimit && waiting.length > 0) {
+          const w = waiting.shift();
+          w.promoted = w.promoted || '자동승격';
+          attending.push(w);
+        }
+        teamMap[tName] = { name: tName, limit: effLimit, captainAbsent: capAbsent, attending, waiting };
+      });
 
-        const isMatchDay = s.date === getTodayKstStr();
-        const canAdminCheckIn = isMatchDay && apiReady && isVoteAdmin();
-        const attendListHtml = tAttending.length > 0
-          ? tAttending.map((v, i) => {
-              const checked = Boolean(v.checkedInAt);
-              const hm = checked ? formatIsoToKstHM(v.checkedInAt) : '';
-              const badge = checked
-                ? `<span class="text-[10px] text-emerald-700 font-extrabold" title="출석 ${escapeHtml(hm)}">✓${hm ? ' ' + escapeHtml(hm) : ''}</span>`
-                : '';
-              if (canAdminCheckIn) {
-                return `<button type="button" data-admin-checkin="${escapeHtml(voteKey)}" data-target-name="${escapeHtml(v.name)}" data-checked="${checked ? '1' : '0'}" title="클릭하여 대리 출석 체크/취소" class="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-lg border transition cursor-pointer ${checked ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-white border-slate-200/80 text-slate-800 hover:bg-emerald-50/50'}">${i + 1}. ${escapeHtml(v.name)}${v.promoted === '자동승격' ? '<span class="text-[10px] text-emerald-700 font-bold">승격</span>' : ''}${badge}</button>`;
-              }
-              return `<span class="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-lg border ${checked ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-white border-slate-200/80 text-slate-800'}">${i + 1}. ${escapeHtml(v.name)}${v.promoted === '자동승격' ? '<span class="text-[10px] text-emerald-700 font-bold">승격</span>' : ''}${badge}</span>`;
-            }).join('')
-          : '<span class="text-[11px] text-slate-400">아직 참석자 없음</span>';
+      // 경기 시작 3시간 전 이후: 한쪽 팀만 미달일 경우 상대팀 대기자를 투표순으로 자동 참석(교차승격)
+      const startMs = getScheduleStartUtcMs(s.date, s.time);
+      const crossPromoActive = Boolean(startMs && Date.now() >= (startMs - 3 * 60 * 60 * 1000));
+      if (crossPromoActive && teamNames.length >= 2) {
+        let safety = 0;
+        while (safety < 100) {
+          safety += 1;
+          const underTeam = teamNames.find((tn) => teamMap[tn].attending.length < teamMap[tn].limit);
+          if (!underTeam) break;
+          let bestWaiter = null;
+          let bestFromTeam = null;
+          teamNames.forEach((tn) => {
+            if (tn === underTeam) return;
+            if (teamMap[tn].waiting.length === 0) return;
+            const cand = teamMap[tn].waiting[0];
+            if (!bestWaiter || (cand.votedAt || '').localeCompare(bestWaiter.votedAt || '') < 0) {
+              bestWaiter = cand;
+              bestFromTeam = tn;
+            }
+          });
+          if (!bestWaiter || !bestFromTeam) break;
+          teamMap[bestFromTeam].waiting.shift();
+          bestWaiter.crossPromoted = true;
+          bestWaiter.fromTeam = bestFromTeam;
+          teamMap[underTeam].attending.push(bestWaiter);
+        }
+      }
 
-        const waitListHtml = tWaiting.length > 0
-          ? `<div class="mt-2 pt-2 border-t border-slate-200/60">
-               <p class="text-[11px] font-bold text-amber-700 mb-1">대기 (${tWaiting.length}명)</p>
-               <div class="flex flex-wrap gap-1">
-                 ${tWaiting.map((v, i) => `<span class="text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200/70 px-2 py-0.5 rounded-lg">${i + 1}. ${escapeHtml(v.name)}</span>`).join('')}
-               </div>
-             </div>`
-          : '';
+      const voterSet = new Set();
+      allVotes.forEach((v) => {
+        const n = String(v.name || '').trim();
+        if (n && String(v.status || '').trim()) voterSet.add(n);
+      });
 
-        const tAbsents = absents
-          .filter((v) => v.team === tName)
-          .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko'));
-        const absentListHtml = tAbsents.length > 0
-          ? `<div class="mt-2 pt-2 border-t border-slate-200/60">
-               <p class="text-[11px] font-bold text-slate-500 mb-1">불참 (${tAbsents.length}명)</p>
-               <div class="flex flex-wrap gap-1">
-                 ${tAbsents.map((v) => `<span class="text-[11px] font-medium bg-slate-100 text-slate-500 border border-slate-200/70 px-2 py-0.5 rounded-lg">${escapeHtml(v.name)}</span>`).join('')}
-               </div>
-             </div>`
-          : '';
+      let attendTotal = captains.length;
+      let waitTotal = 0;
+      teamNames.forEach((tn) => {
+        attendTotal += teamMap[tn].attending.length;
+        waitTotal += teamMap[tn].waiting.length;
+      });
 
-        return `
-          <div class="rounded-xl border p-3 ${accentCls}">
-            <div class="flex items-center justify-between gap-2 mb-2">
-              <span class="text-xs font-extrabold ${titleCls}">${escapeHtml(tName)}</span>
-              <span class="text-[11px] font-bold ${isFull ? 'text-rose-600' : 'text-slate-600'}">
-                참석 ${tAttending.length}/${limit}명 ${isFull ? '· 마감' : ''}
-              </span>
-            </div>
-            <div class="flex flex-wrap gap-1">${attendListHtml}</div>
-            ${waitListHtml}
-            ${absentListHtml}
-          </div>
-        `;
-      }).join('');
+      const memberNames = Array.isArray(state.memberNames) ? state.memberNames : [];
+      const totalMembers = Number(state.totalMembers) || memberNames.length || 0;
+      const notVotedList = memberNames.length > 0
+        ? memberNames.filter((n) => !voterSet.has(n))
+        : [];
+      const notVotedCount = memberNames.length > 0
+        ? notVotedList.length
+        : Math.max(0, totalMembers - voterSet.size);
 
-      const myVote = user ? allVotes.find((v) => v.name === user.name) : null;
+      return {
+        voteKey,
+        baseLimit,
+        allVotes,
+        captains,
+        absents,
+        staffList,
+        teamNames,
+        teamMap,
+        voterCount: voterSet.size,
+        attendTotal,
+        waitTotal,
+        absentTotal: absents.length,
+        staffTotal: staffList.length,
+        totalMembers,
+        notVotedList,
+        notVotedCount,
+        crossPromoActive
+      };
+    }
+
+    function renderScheduleVoteBlock(s, cat) {
+      if (!isScheduleVotingEnabled(s)) return '';
+      const sum = computeScheduleVoteSummary(s, cat);
+      const user = getVoteUser();
+      const apiReady = Boolean(getVoteApiUrl());
+      const myVote = user ? sum.allVotes.find((v) => v.name === user.name) : null;
       const myStatus = myVote ? myVote.status : '';
-      let actionButtonsHtml = '';
-
       const voteNotOpenYet = isScheduleVoteNotOpenYet(s.date, cat, s.voteOpenAt);
       const voteClosed = isScheduleVoteClosed(s.date, s.time, s.voteCloseAt);
+      const sTitle = `${formatKoreanDateWithDay(s.date)} ${s.location || ''}`.trim();
+
+      const totalBadge = sum.totalMembers > 0
+        ? `<span class="inline-flex items-center text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/80 px-2 py-0.5 rounded-full">투표 ${sum.voterCount}/${sum.totalMembers}명 (${Math.min(100, Math.round((sum.voterCount / sum.totalMembers) * 100))}%)</span>`
+        : `<span class="inline-flex items-center text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/80 px-2 py-0.5 rounded-full">투표 ${sum.voterCount}명</span>`;
+
+      let stateChip = '';
       if (voteClosed) {
-        actionButtonsHtml = `
-          <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-100 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-600">
-            <span class="font-bold">🔒 투표 마감 (경기 당일 시작 시각 마감)</span>
-            ${myStatus ? `<span class="font-semibold text-emerald-700">내 투표: ${escapeHtml(myStatus)}</span>` : ''}
-          </div>
-        `;
+        stateChip = `<span class="text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 rounded-full">🔒 투표 마감</span>`;
       } else if (voteNotOpenYet) {
-        const openLbl = formatVoteOpenLabel(getScheduleVoteOpenUtcMs(s.date));
-        actionButtonsHtml = `
-          <div class="flex items-center justify-between bg-amber-50/80 border border-amber-200 rounded-xl px-3 py-2 text-xs text-amber-800">
-            <span class="font-bold">⏳ 투표 오픈 전 (${escapeHtml(openLbl)} 오픈)</span>
-          </div>
-        `;
-      } else if (!apiReady) {
-        actionButtonsHtml = `
-          <p class="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-center">
-            상단 <b>구글 시트 연동</b>에서 투표 서버(Apps Script) URL을 등록하면 여기서 바로 투표할 수 있습니다.
-          </p>
-        `;
-      } else if (!user) {
-        actionButtonsHtml = `
-          <button type="button" data-open-vote-login="${escapeHtml(voteKey)}" class="w-full py-2.5 text-xs sm:text-sm font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-sm transition cursor-pointer">
-            로그인하고 참석 투표하기
-          </button>
-        `;
-      } else if (user.role === 'captain') {
-        actionButtonsHtml = `
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="text-[11px] font-semibold text-amber-700 mr-1">팀장 전용:</span>
-            <button type="button" data-cast-vote="${escapeHtml(voteKey)}" data-vote-choice="captain_attend" data-sched-title="${escapeHtml(formatKoreanDateWithDay(s.date) + ' ' + (s.location || ''))}" data-sched-date="${escapeHtml(s.date || '')}" data-sched-cat="${escapeHtml(cat)}" class="px-3.5 py-1.5 text-xs font-bold rounded-xl border transition cursor-pointer ${myStatus === '팀장참석' ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white text-emerald-700 border-emerald-300 hover:bg-emerald-50'}">
-              참석 (팀장 전용)
-            </button>
-            <button type="button" data-open-staff-vote="${escapeHtml(voteKey)}" data-sched-title="${escapeHtml(formatKoreanDateWithDay(s.date) + ' ' + (s.location || ''))}" data-sched-date="${escapeHtml(s.date || '')}" data-sched-cat="${escapeHtml(cat)}" class="px-3.5 py-1.5 text-xs font-bold rounded-xl border transition cursor-pointer ${String(myStatus || '').startsWith('운영지원') ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-indigo-700 border-indigo-300 hover:bg-indigo-50'}">
-              ${String(myStatus || '').startsWith('운영지원') ? escapeHtml(myStatus) : '운영지원'}
-            </button>
-            <button type="button" data-cast-vote="${escapeHtml(voteKey)}" data-vote-choice="absent" data-sched-title="${escapeHtml(formatKoreanDateWithDay(s.date) + ' ' + (s.location || ''))}" data-sched-date="${escapeHtml(s.date || '')}" data-sched-cat="${escapeHtml(cat)}" class="px-3.5 py-1.5 text-xs font-bold rounded-xl border transition cursor-pointer ${myStatus === '불참' ? 'bg-slate-700 text-white border-slate-700' : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'}">
-              불참
-            </button>
-          </div>
-        `;
+        const openLbl = formatVoteOpenLabel(getScheduleVoteOpenUtcMs(s.date, s.voteOpenAt));
+        stateChip = `<span class="text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full">⏳ ${escapeHtml(openLbl)} 오픈</span>`;
       } else {
-        const myTeamAttending = activeTeamVotes.filter((v) => v.team === user.team && v.status === '참석').length;
-        const myTeamFull = myTeamAttending >= limit && myStatus !== '참석';
-        const sTitle = `${formatKoreanDateWithDay(s.date)} ${s.location || ''}`.trim();
-        const primaryLabel = myStatus === '대기' ? '대기중' : (myTeamFull ? '대기' : '참석');
-        const primaryChoice = myTeamFull ? 'wait' : 'attend';
-        const primaryCls = myStatus === '참석'
-          ? 'bg-emerald-700 text-white border-emerald-700'
-          : (myStatus === '대기'
-            ? 'bg-amber-600 text-white border-amber-600'
-            : (myTeamFull
-              ? 'bg-white text-amber-700 border-amber-300 hover:bg-amber-50'
-              : 'bg-white text-emerald-700 border-emerald-300 hover:bg-emerald-50'));
-        actionButtonsHtml = `
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-[11px] font-semibold text-slate-500">내 소속: <b class="text-slate-800">${escapeHtml(user.team)}</b></span>
-            <div class="flex flex-wrap items-center gap-1.5">
-              <button type="button" data-cast-vote="${escapeHtml(voteKey)}" data-vote-choice="${primaryChoice}" data-sched-title="${escapeHtml(sTitle)}" data-sched-date="${escapeHtml(s.date || '')}" data-sched-cat="${escapeHtml(cat)}" class="px-4 py-1.5 text-xs font-bold rounded-xl border transition cursor-pointer ${primaryCls}">
-                ${primaryLabel}
-              </button>
-              <button type="button" data-open-staff-vote="${escapeHtml(voteKey)}" data-sched-title="${escapeHtml(sTitle)}" data-sched-date="${escapeHtml(s.date || '')}" data-sched-cat="${escapeHtml(cat)}" class="px-3 py-1.5 text-xs font-bold rounded-xl border transition cursor-pointer ${String(myStatus || '').startsWith('운영지원') ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-indigo-700 border-indigo-300 hover:bg-indigo-50'}">
-                ${String(myStatus || '').startsWith('운영지원') ? escapeHtml(myStatus) : '운영지원'}
-              </button>
-              <button type="button" data-cast-vote="${escapeHtml(voteKey)}" data-vote-choice="absent" data-sched-title="${escapeHtml(sTitle)}" data-sched-date="${escapeHtml(s.date || '')}" data-sched-cat="${escapeHtml(cat)}" class="px-4 py-1.5 text-xs font-bold rounded-xl border transition cursor-pointer ${myStatus === '불참' ? 'bg-slate-700 text-white border-slate-700' : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'}">
-                불참
-              </button>
-            </div>
-          </div>
-        `;
+        const closeMs = getScheduleVoteCloseUtcMs(s.date, s.time, s.voteCloseAt);
+        const closeLbl = closeMs ? formatVoteOpenLabel(closeMs) : '';
+        if (closeLbl) {
+          stateChip = `<span class="text-[11px] font-medium text-slate-400">마감 ${escapeHtml(closeLbl)}</span>`;
+        }
       }
 
-      const isPastSched = Boolean(s.date && s.date < getTodayKstStr());
-      const pastAttendCnt = activeTeamVotes.filter((v) => v.status === '참석').length + captains.length;
-      const voteInnerHtml = `
-        <div class="${isPastSched ? 'pt-2.5 space-y-2.5' : 'mt-3 pt-3 border-t border-slate-100 space-y-2.5'}">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-xs font-bold text-slate-700">참석 투표 <span class="font-normal text-slate-400">(팀당 선착순 ${limit}명 · 팀장 별도)</span></span>
-            ${captains.length > 0 ? `<span class="text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200/80 px-2.5 py-0.5 rounded-full">팀장 참석: ${captains.map((c) => escapeHtml(c.name)).join(', ')}</span>` : ''}
+      const canCast = apiReady && !voteClosed && !voteNotOpenYet;
+      const isCaptain = Boolean(user && user.role === 'captain');
+      const isAttending = myStatus === '참석' || myStatus === '대기' || myStatus === '팀장참석';
+      const isStaff = String(myStatus || '').startsWith('운영지원');
+      const isAbsent = myStatus === '불참';
+      const attendChoice = isCaptain ? 'captain_attend' : 'attend';
+      const attendLabel = myStatus === '대기' ? '대기중' : (isCaptain ? '팀장참석' : '참석');
+
+      const disabledCls = 'bg-slate-50 text-slate-400 border-slate-200 cursor-not-allowed';
+      const attendCls = !canCast ? disabledCls : (isAttending
+        ? (myStatus === '대기' ? 'bg-amber-500 text-white border-amber-500' : 'bg-emerald-700 text-white border-emerald-700')
+        : 'bg-white text-emerald-700 border-emerald-300 hover:bg-emerald-50');
+      const staffCls = !canCast ? disabledCls : (isStaff
+        ? 'bg-indigo-600 text-white border-indigo-600'
+        : 'bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50');
+      const absentCls = !canCast ? disabledCls : (isAbsent
+        ? 'bg-slate-700 text-white border-slate-700'
+        : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100');
+
+      const btnAttr = (choice) => {
+        if (!canCast) return 'disabled';
+        if (!user) return `data-open-vote-login="${escapeHtml(sum.voteKey)}"`;
+        if (choice === 'staff') {
+          return `data-open-staff-vote="${escapeHtml(sum.voteKey)}" data-sched-title="${escapeHtml(sTitle)}" data-sched-date="${escapeHtml(s.date || '')}" data-sched-cat="${escapeHtml(cat)}"`;
+        }
+        return `data-cast-vote="${escapeHtml(sum.voteKey)}" data-vote-choice="${choice}" data-sched-title="${escapeHtml(sTitle)}" data-sched-date="${escapeHtml(s.date || '')}" data-sched-cat="${escapeHtml(cat)}"`;
+      };
+
+      return `
+        <div class="mt-3 pt-3 border-t border-slate-100 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
+              ${totalBadge}
+              <span class="text-[11px] font-semibold text-slate-500">참석 ${sum.attendTotal} · 대기 ${sum.waitTotal} · 미투표 ${sum.notVotedCount}</span>
+            </div>
+            ${stateChip}
           </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            ${teamCardsHtml}
+          <div class="grid grid-cols-4 gap-1.5">
+            <button type="button" ${btnAttr(attendChoice)} class="py-2 text-xs font-bold rounded-xl border transition cursor-pointer ${attendCls}">${attendLabel}</button>
+            <button type="button" ${btnAttr('staff')} class="py-2 text-xs font-bold rounded-xl border transition cursor-pointer ${staffCls}">운영지원</button>
+            <button type="button" ${btnAttr('absent')} class="py-2 text-xs font-bold rounded-xl border transition cursor-pointer ${absentCls}">불참</button>
+            <button type="button" data-open-vote-status="${escapeHtml(sum.voteKey)}" class="py-2 text-xs font-bold rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 transition cursor-pointer">투표 현황</button>
           </div>
-          ${(() => {
-            const staffList = allVotes.filter((v) => String(v.status || '').startsWith('운영지원'));
-            if (staffList.length === 0) return '';
-            return `<div class="flex flex-wrap items-center gap-1.5 bg-indigo-50/70 border border-indigo-100 rounded-xl px-3 py-1.5 text-[11px]">
-              <span class="font-bold text-indigo-800 shrink-0">🛡️ 운영/지원 (${staffList.length}명):</span>
-              ${staffList.map((st) => `<span class="inline-flex items-center gap-0.5 bg-white text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded-full font-semibold">${escapeHtml(st.name)} <span class="text-indigo-500">${escapeHtml(String(st.status).replace('운영지원(', '').replace(')', ''))}</span>${st.checkedInAt ? ' ✅' : ''}</span>`).join('')}
-            </div>`;
-          })()}
-          ${(() => { const extraAbs = absents.filter((a) => !teamNames.includes(a.team)); return extraAbs.length > 0 ? `<p class="text-[11px] text-slate-500"><span class="font-semibold">기타 불참 (${extraAbs.length}명):</span> ${extraAbs.map((a) => escapeHtml(a.name)).join(', ')}</p>` : ''; })()}
-          ${actionButtonsHtml}
         </div>
       `;
-      if (isPastSched) {
-        return `
-          <details class="mt-3 pt-3 border-t border-slate-100 group">
-            <summary class="list-none flex items-center justify-between gap-2 cursor-pointer select-none bg-slate-50 hover:bg-slate-100 border border-slate-200/80 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 transition">
-              <span>참석 투표 명단 <span class="font-semibold text-slate-500 ml-1">참석 ${pastAttendCnt}명 · 불참 ${absents.length}명</span></span>
-              <span class="text-[11px] text-slate-500 group-open:rotate-180 transition-transform">▾</span>
-            </summary>
-            ${voteInnerHtml}
-          </details>
-        `;
-      }
-      return voteInnerHtml;
     }
 
     async function syncVotesFromServer(sheetId) {
@@ -8667,6 +8712,8 @@
               state.votes = data.votes;
               if (Array.isArray(data.formations)) state.formations = data.formations;
               if (Array.isArray(data.challengeLogs)) state.challengeLogs = data.challengeLogs;
+              if (Array.isArray(data.memberNames)) state.memberNames = data.memberNames;
+              if (typeof data.totalMembers === 'number' && data.totalMembers > 0) state.totalMembers = data.totalMembers;
               if (data.visitorStats) renderVisitorStats(data.visitorStats);
               saveState();
               renderScheduleView();
@@ -9229,7 +9276,7 @@
       initQuarterData();
       if (Array.isArray(m.quarterDetails)) {
         m.quarterDetails.forEach((qd) => {
-          const q = Math.max(1, Math.min(5, Number(qd.quarter) || 1));
+          const q = Math.max(1, Math.min(10, Number(qd.quarter) || 1));
           const t = String(qd.team || '');
           const side = (t.includes('동철') || (m.teamBName && m.teamBName.includes(t))) ? 'B' : 'A';
           quarterData[q][side].coach = qd.coach || '';
@@ -10666,6 +10713,153 @@
         } finally {
           statusBtn.disabled = false;
         }
+      }
+    });
+
+    // === 투표 현황 팝업 모달 ===
+    let currentVoteStatusKey = '';
+
+    function renderVoteStatusModalContent(voteKey) {
+      const s = (Array.isArray(state.schedules) ? state.schedules : []).find((x) => getScheduleVoteKey(x) === voteKey);
+      const subEl = document.getElementById('voteStatusModalSub');
+      const bodyEl = document.getElementById('voteStatusModalBody');
+      if (!s || !bodyEl) return;
+      const cat = String(s.category || '정기');
+      const sum = computeScheduleVoteSummary(s, cat);
+      if (subEl) {
+        subEl.textContent = `${formatKoreanDateWithDay(s.date)} ${s.time || ''} · ${s.location || ''}`.trim();
+      }
+      const kpi = (label, val, cls = 'text-slate-900 bg-slate-50 border-slate-200') => `
+        <div class="rounded-xl border px-2 py-2 text-center ${cls}">
+          <p class="text-[10px] font-semibold opacity-80">${label}</p>
+          <p class="text-sm font-extrabold mt-0.5">${val}명</p>
+        </div>
+      `;
+      const isMatchDay = s.date === getTodayKstStr();
+      const canAdminCheckIn = isMatchDay && Boolean(getVoteApiUrl()) && isVoteAdmin();
+
+      const teamCardsHtml = sum.teamNames.map((tName) => {
+        const tm = sum.teamMap[tName];
+        const isFull = tm.attending.length >= tm.limit;
+        const attendHtml = tm.attending.length > 0
+          ? tm.attending.map((v, i) => {
+              const checked = Boolean(v.checkedInAt);
+              const hm = checked ? formatIsoToKstHM(v.checkedInAt) : '';
+              const chkBadge = checked ? `<span class="text-[10px] text-emerald-700 font-extrabold">✓${hm ? ' ' + escapeHtml(hm) : ''}</span>` : '';
+              const pBadge = v.crossPromoted
+                ? `<span class="text-[10px] text-sky-700 font-bold" title="${escapeHtml(v.fromTeam || '')} 대기 교차승격">교차</span>`
+                : (v.promoted === '자동승격' ? `<span class="text-[10px] text-emerald-700 font-bold">승격</span>` : '');
+              if (canAdminCheckIn && !v.crossPromoted) {
+                return `<button type="button" data-admin-checkin="${escapeHtml(voteKey)}" data-target-name="${escapeHtml(v.name)}" data-checked="${checked ? '1' : '0'}" class="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-lg border cursor-pointer ${checked ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-white border-slate-200 text-slate-800'}">${i + 1}. ${escapeHtml(v.name)}${pBadge}${chkBadge}</button>`;
+              }
+              return `<span class="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-lg border ${v.crossPromoted ? 'bg-sky-50 border-sky-200 text-sky-900' : (checked ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-white border-slate-200 text-slate-800')}">${i + 1}. ${escapeHtml(v.name)}${pBadge}${chkBadge}</span>`;
+            }).join('')
+          : '<span class="text-[11px] text-slate-400">참석자 없음</span>';
+
+        const waitHtml = tm.waiting.length > 0
+          ? `<div class="mt-2 pt-2 border-t border-slate-100">
+               <p class="text-[11px] font-bold text-amber-700 mb-1">대기 (${tm.waiting.length}명)</p>
+               <div class="flex flex-wrap gap-1">${tm.waiting.map((v, i) => `<span class="text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200/70 px-2 py-0.5 rounded-lg">${i + 1}. ${escapeHtml(v.name)}</span>`).join('')}</div>
+             </div>`
+          : '';
+
+        const tAbsents = sum.absents.filter((v) => v.team === tName).sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko'));
+        const absHtml = tAbsents.length > 0
+          ? `<div class="mt-2 pt-2 border-t border-slate-100">
+               <p class="text-[11px] font-bold text-slate-500 mb-1">불참 (${tAbsents.length}명)</p>
+               <div class="flex flex-wrap gap-1">${tAbsents.map((v) => `<span class="text-[11px] font-medium bg-slate-100 text-slate-500 border border-slate-200/70 px-2 py-0.5 rounded-lg">${escapeHtml(v.name)}${v.role === '팀장' ? ' (팀장)' : ''}</span>`).join('')}</div>
+             </div>`
+          : '';
+
+        return `
+          <div class="rounded-xl border border-slate-200 bg-white p-3">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span class="text-xs font-extrabold text-slate-900">${escapeHtml(tName)}</span>
+              <span class="text-[11px] font-bold ${isFull ? 'text-rose-600' : 'text-slate-600'}">참석 ${tm.attending.length}/${tm.limit}명${tm.captainAbsent ? ' (+1 팀장불참)' : ''}${isFull ? ' · 마감' : ''}</span>
+            </div>
+            <div class="flex flex-wrap gap-1">${attendHtml}</div>
+            ${waitHtml}
+            ${absHtml}
+          </div>
+        `;
+      }).join('');
+
+      const captainsHtml = sum.captains.length > 0
+        ? `<div class="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 flex flex-wrap items-center gap-1.5">
+             <span class="font-bold text-amber-800">👑 팀장 참석 (${sum.captains.length}명):</span>
+             ${sum.captains.map((c) => `<span class="bg-white text-amber-900 border border-amber-200 px-2 py-0.5 rounded-full font-semibold">${escapeHtml(c.name)}</span>`).join('')}
+           </div>`
+        : '';
+
+      const staffHtml = sum.staffList.length > 0
+        ? `<div class="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 flex flex-wrap items-center gap-1.5">
+             <span class="font-bold text-indigo-800">🛡️ 운영지원 (${sum.staffList.length}명):</span>
+             ${sum.staffList.map((st) => `<span class="bg-white text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded-full font-semibold">${escapeHtml(st.name)} <span class="text-indigo-500">${escapeHtml(String(st.status).replace('운영지원(', '').replace(')', ''))}</span></span>`).join('')}
+           </div>`
+        : '';
+
+      const extraAbs = sum.absents.filter((a) => !sum.teamNames.includes(a.team));
+      const extraAbsHtml = extraAbs.length > 0
+        ? `<div class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center gap-1.5">
+             <span class="font-bold text-slate-600">기타 불참 (${extraAbs.length}명):</span>
+             ${extraAbs.map((a) => `<span class="bg-white text-slate-600 border border-slate-200 px-2 py-0.5 rounded-full font-medium">${escapeHtml(a.name)}</span>`).join('')}
+           </div>`
+        : '';
+
+      const notVotedHtml = sum.notVotedList.length > 0
+        ? `<div class="rounded-xl border border-slate-200 bg-slate-50 p-3">
+             <p class="text-[11px] font-bold text-slate-700 mb-1.5">미투표 (${sum.notVotedList.length}명)</p>
+             <div class="flex flex-wrap gap-1">${sum.notVotedList.map((n) => `<span class="text-[11px] font-medium bg-white text-slate-600 border border-slate-200 px-2 py-0.5 rounded-lg">${escapeHtml(n)}</span>`).join('')}</div>
+           </div>`
+        : (sum.totalMembers > 0 && sum.notVotedCount === 0
+            ? '<div class="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-800 font-bold text-center">🎉 전원 투표 완료!</div>'
+            : '<div class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-slate-500 text-center">미투표 명단은 서버 새 배포 후 표시됩니다.</div>');
+
+      bodyEl.innerHTML = `
+        <div class="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+          ${kpi('총 인원', sum.totalMembers || '-', 'text-slate-900 bg-slate-50 border-slate-200')}
+          ${kpi('참석', sum.attendTotal, 'text-emerald-800 bg-emerald-50 border-emerald-200')}
+          ${kpi('대기', sum.waitTotal, 'text-amber-800 bg-amber-50 border-amber-200')}
+          ${kpi('불참', sum.absentTotal, 'text-slate-700 bg-slate-100 border-slate-200')}
+          ${kpi('운영지원', sum.staffTotal, 'text-indigo-800 bg-indigo-50 border-indigo-200')}
+          ${kpi('미투표', sum.notVotedCount, 'text-rose-700 bg-rose-50 border-rose-200')}
+        </div>
+        ${sum.crossPromoActive ? '<p class="text-[11px] font-semibold text-sky-700 bg-sky-50 border border-sky-200 rounded-xl px-3 py-1.5">⏱️ 경기 시작 3시간 전 기준 · 미달 팀 교차 대기 자동 배정 적용됨</p>' : ''}
+        ${captainsHtml}
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">${teamCardsHtml}</div>
+        ${staffHtml}
+        ${extraAbsHtml}
+        ${notVotedHtml}
+      `;
+    }
+
+    function openVoteStatusModal(voteKey) {
+      currentVoteStatusKey = voteKey;
+      renderVoteStatusModalContent(voteKey);
+      const modal = document.getElementById('voteStatusModal');
+      if (modal) {
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+      }
+    }
+
+    function closeVoteStatusModal() {
+      currentVoteStatusKey = '';
+      const modal = document.getElementById('voteStatusModal');
+      if (modal) {
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      }
+    }
+
+    document.getElementById('closeVoteStatusModalBtn')?.addEventListener('click', closeVoteStatusModal);
+    document.getElementById('voteStatusModal')?.addEventListener('click', (e) => {
+      if (e.target === document.getElementById('voteStatusModal')) closeVoteStatusModal();
+    });
+    document.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-open-vote-status]');
+      if (btn) {
+        openVoteStatusModal(btn.getAttribute('data-open-vote-status') || '');
       }
     });
   </script>
