@@ -2408,7 +2408,7 @@
       const periodValue = document.getElementById('periodValueSelect').value;
       const matchTypeFilter = document.getElementById('playerMatchTypeFilterSelect').value;
 
-      const hideTeamCol = (periodMode === 'year') || (matchTypeFilter !== 'internal' && matchTypeFilter !== 'cup');
+      const hideTeamCol = (matchTypeFilter === 'cup') ? false : ((periodMode === 'year') || matchTypeFilter !== 'internal');
       const teamFilterEl = document.getElementById('teamFilterSelect');
       if (hideTeamCol || matchTypeFilter === 'cup') teamFilterEl.classList.add('hidden');
       else teamFilterEl.classList.remove('hidden');
@@ -2555,16 +2555,15 @@
       const buildCupTeamPill = (rawLabel) => {
         const lbl = String(rawLabel || '').trim();
         if (/1팀|영국|종휘/.test(lbl)) {
-          const text = lbl.includes('1팀') ? lbl : `1팀 (${lbl})`;
-          return `<span class="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700">${escapeHtml(lbl.includes('팀') ? lbl : '1팀')}</span>`;
+          return `<span title="1팀 · 팀 영국,종휘" class="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700">영국·종휘</span>`;
         }
         if (/2팀|주한|종호/.test(lbl)) {
-          return `<span class="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-pink-50 text-pink-700">${escapeHtml(lbl.includes('팀') ? lbl : '2팀')}</span>`;
+          return `<span title="2팀 · 팀 주한,종호" class="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-pink-50 text-pink-700">주한·종호</span>`;
         }
         if (/3팀|준근|세영/.test(lbl)) {
-          return `<span class="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700">${escapeHtml(lbl.includes('팀') ? lbl : '3팀')}</span>`;
+          return `<span title="3팀 · 팀 준근,세영" class="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700">준근·세영</span>`;
         }
-        return `<span class="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700">${escapeHtml(lbl || '컵대회')}</span>`;
+        return `<span class="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700">${escapeHtml(lbl.replace(/^팀\s*/, '') || '컵대회')}</span>`;
       };
 
       let teamFiltered = allPlayers;
