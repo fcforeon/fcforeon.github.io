@@ -7370,7 +7370,10 @@
                   if (st !== '참석' && st !== '팀장참석' && !isStaff) return;
                   const cat = (sc && sc.category) || v.category || '정기';
                   const defaultPts = cat === '정기' ? 3 : (cat === '비정기' ? 2 : 0);
-                  const rawAttPts = sc ? sc.attendancePoints : undefined;
+                  const votePts = v.attendancePoints;
+                  const rawAttPts = (votePts !== undefined && votePts !== null && String(votePts).trim() !== '' && !Number.isNaN(Number(votePts)))
+                    ? votePts
+                    : (sc ? sc.attendancePoints : undefined);
                   const pts = (rawAttPts !== undefined && rawAttPts !== null && String(rawAttPts).trim() !== '' && !Number.isNaN(Number(rawAttPts))) ? Number(rawAttPts) : defaultPts;
                   attPtsTotal += (Number.isNaN(pts) ? 0 : pts);
                   if (isStaff) checkedStaff += 1;
@@ -8896,7 +8899,7 @@
               ${canCast ? `
                 <div class="flex flex-wrap items-center gap-1">
                   <span class="text-[10px] font-bold text-slate-400 mr-0.5">코멘트</span>
-                  ${['30분내 늦참', '1시간내 늦참', '1시간후 늦참'].map((preset) => {
+                  ${['10분내 도착', '30분내 늦참', '1시간내 늦참', '1시간후 늦참'].map((preset) => {
                     const active = myComment === preset;
                     return `<button type="button" data-vote-comment-chip="${escapeHtml(sum.voteKey)}" data-comment-val="${escapeHtml(preset)}" data-vote-choice="${isStaff ? 'staff' : attendChoice}" data-staff-role="${isStaff ? escapeHtml(String(myStatus).replace('운영지원(', '').replace(')', '')) : ''}" data-sched-title="${escapeHtml(sTitle)}" data-sched-date="${escapeHtml(s.date || '')}" data-sched-cat="${escapeHtml(cat)}" class="text-[10px] font-semibold px-2 py-0.5 rounded-full border transition cursor-pointer ${active ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-slate-600 border-slate-200 hover:bg-amber-50 hover:border-amber-200'}">${escapeHtml(preset)}</button>`;
                   }).join('')}
@@ -11027,6 +11030,7 @@
 
     // === 투표 현황 팝업 모달 ===
     let currentVoteStatusKey = '';
+    let voteStatusSortMode = 'vote'; // 'vote' | 'checkin'
 
     function renderVoteStatusModalContent(voteKey) {
       const s = (Array.isArray(state.schedules) ? state.schedules : []).find((x) => getScheduleVoteKey(x) === voteKey);
@@ -11050,19 +11054,29 @@
       const teamCardsHtml = sum.teamNames.map((tName) => {
         const tm = sum.teamMap[tName];
         const isFull = tm.attending.length >= tm.limit;
-        const attendHtml = tm.attending.length > 0
-          ? tm.attending.map((v, i) => {
+        const sortedAttending = voteStatusSortMode === 'checkin'
+          ? tm.attending.slice().sort((a, b) => {
+              const ac = a.checkedInAt ? String(a.checkedInAt) : '';
+              const bc = b.checkedInAt ? String(b.checkedInAt) : '';
+              if (ac && bc) return ac.localeCompare(bc);
+              if (ac) return -1;
+              if (bc) return 1;
+              return 0;
+            })
+          : tm.attending.slice().sort((a, b) => String(a.votedAt || '').localeCompare(String(b.votedAt || '')));
+        const attendHtml = sortedAttending.length > 0
+          ? sortedAttending.map((v, i) => {
               const checked = Boolean(v.checkedInAt);
               const hm = checked ? formatIsoToKstHM(v.checkedInAt) : '';
-              const chkBadge = checked ? `<span class="text-[10px] text-emerald-700 font-extrabold">✓${hm ? ' ' + escapeHtml(hm) : ''}</span>` : '';
+              const chkBadge = (voteStatusSortMode === 'checkin' && checked) ? `<span class="text-[10px] text-emerald-700 font-extrabold">✓${hm ? ' ' + escapeHtml(hm) : ''}</span>` : '';
               const pBadge = v.crossPromoted
                 ? `<span class="text-[10px] text-sky-700 font-bold" title="${escapeHtml(v.fromTeam || '')} 대기 교차승격">교차</span>`
                 : (v.promoted === '자동승격' ? `<span class="text-[10px] text-emerald-700 font-bold">승격</span>` : '');
               const cmtBadge = v.comment ? `<span class="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200/80 px-1 rounded">${escapeHtml(v.comment)}</span>` : '';
               if (canAdminCheckIn && !v.crossPromoted) {
-                return `<button type="button" data-admin-checkin="${escapeHtml(voteKey)}" data-target-name="${escapeHtml(v.name)}" data-checked="${checked ? '1' : '0'}" class="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-lg border cursor-pointer ${checked ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-white border-slate-200 text-slate-800'}">${escapeHtml(v.name)}${pBadge}${chkBadge}${cmtBadge}</button>`;
+                return `<button type="button" data-admin-checkin="${escapeHtml(voteKey)}" data-target-name="${escapeHtml(v.name)}" data-checked="${checked ? '1' : '0'}" class="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-lg border cursor-pointer ${checked ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-white border-slate-200 text-slate-800'}">${(voteStatusSortMode === 'vote' || checked) ? `<span class="text-[10px] font-extrabold ${voteStatusSortMode === 'checkin' ? 'text-emerald-700' : 'text-slate-400'}">${i + 1}.</span>` : ''}${escapeHtml(v.name)}${pBadge}${chkBadge}${cmtBadge}</button>`;
               }
-              return `<span class="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-lg border ${v.crossPromoted ? 'bg-sky-50 border-sky-200 text-sky-900' : (checked ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-white border-slate-200 text-slate-800')}">${escapeHtml(v.name)}${pBadge}${chkBadge}${cmtBadge}</span>`;
+              return `<span class="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-lg border ${v.crossPromoted ? 'bg-sky-50 border-sky-200 text-sky-900' : (checked ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-white border-slate-200 text-slate-800')}">${(voteStatusSortMode === 'vote' || checked) ? `<span class="text-[10px] font-extrabold ${voteStatusSortMode === 'checkin' ? 'text-emerald-700' : 'text-slate-400'}">${i + 1}.</span>` : ''}${escapeHtml(v.name)}${pBadge}${chkBadge}${cmtBadge}</span>`;
             }).join('')
           : '<span class="text-[11px] text-slate-400">참석자 없음</span>';
 
@@ -11134,6 +11148,13 @@
           ${kpi('운영지원', sum.staffTotal, 'text-indigo-800 bg-indigo-50 border-indigo-200')}
           ${kpi('미투표', sum.notVotedCount, 'text-rose-700 bg-rose-50 border-rose-200')}
         </div>
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-semibold text-slate-500">참석 명단 정렬</span>
+          <div class="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200/80">
+            <button type="button" data-vs-sort="vote" class="px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${voteStatusSortMode === 'vote' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}">투표 순</button>
+            <button type="button" data-vs-sort="checkin" class="px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${voteStatusSortMode === 'checkin' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800'}">출석 순</button>
+          </div>
+        </div>
         ${sum.crossPromoActive ? '<p class="text-[11px] font-semibold text-sky-700 bg-sky-50 border border-sky-200 rounded-xl px-3 py-1.5">⏱️ 경기 시작 3시간 전 기준 · 미달 팀 교차 대기 자동 배정 적용됨</p>' : ''}
         ${captainsHtml}
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">${teamCardsHtml}</div>
@@ -11141,6 +11162,18 @@
         ${extraAbsHtml}
         ${notVotedHtml}
       `;
+    }
+
+    const _vsBodyEl = document.getElementById('voteStatusModalBody');
+    if (_vsBodyEl) {
+      _vsBodyEl.addEventListener('click', (e) => {
+        const sortBtn = e.target.closest('[data-vs-sort]');
+        if (!sortBtn) return;
+        const mode = sortBtn.getAttribute('data-vs-sort');
+        if (mode !== 'vote' && mode !== 'checkin') return;
+        voteStatusSortMode = mode;
+        if (currentVoteStatusKey) renderVoteStatusModalContent(currentVoteStatusKey);
+      });
     }
 
     let currentCheckInModalKey = '';
@@ -11187,10 +11220,11 @@
           : '';
         return `
           <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg ${done ? 'bg-emerald-50/70 border border-emerald-100' : 'bg-slate-50 border border-slate-200/70'}">
-            <div class="flex items-center gap-1.5 min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5 min-w-0">
               <span class="font-bold text-slate-800 truncate">${escapeHtml(v.name)}</span>
               ${teamText ? `<span class="text-[10px] text-slate-500 font-medium">${escapeHtml(teamText)}</span>` : ''}
               ${v.status && String(v.status).startsWith('운영지원') ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold">운영</span>` : ''}
+              ${v.comment ? `<span class="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200/80 px-1.5 py-0.5 rounded truncate max-w-[140px]" title="${escapeHtml(v.comment)}">${escapeHtml(v.comment)}</span>` : ''}
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
               ${done ? `<span class="text-[11px] font-semibold text-emerald-700">${escapeHtml(hm)}</span>` : '<span class="text-[10px] text-slate-400">미출석</span>'}
