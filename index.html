@@ -1715,6 +1715,20 @@
     </div>
   </div>
 
+  <!-- 모달: 출석 상세 현황 (내 출석 + 월별/분기별/연간 전체 순위 + 벌금 커트라인) -->
+  <div id="attendanceDetailModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/55 p-3 sm:p-5 overflow-x-hidden" role="dialog" aria-modal="true" aria-labelledby="attendanceDetailModalTitle">
+    <div class="bg-white rounded-2xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+      <div class="px-5 py-3.5 bg-gradient-to-r from-emerald-800 to-teal-700 text-white flex items-center justify-between gap-3 shrink-0">
+        <div>
+          <h3 id="attendanceDetailModalTitle" class="text-base font-extrabold">📋 출석 상세 현황</h3>
+          <p class="text-[11px] text-emerald-100/90 mt-0.5">내 출석 기록 · 월별/분기별/연간 순위 · 벌금 커트라인 관리</p>
+        </div>
+        <button type="button" id="closeAttendanceDetailModalBtn" class="text-emerald-100 hover:text-white text-2xl leading-none px-1 cursor-pointer" aria-label="닫기">&times;</button>
+      </div>
+      <div id="attendanceDetailModalBody" class="p-4 overflow-y-auto space-y-4 text-xs"></div>
+    </div>
+  </div>
+
   <div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-xs font-medium px-4 py-2.5 rounded-full shadow-lg opacity-0 pointer-events-none transition-opacity duration-200 z-50"></div>
 
   <script>
@@ -2298,6 +2312,9 @@
         m.quarterDetails.forEach((qd) => {
           const coachName = String(qd.coach || '').trim();
           if (!coachName) return;
+          const hasPlayers = Array.isArray(qd.fieldPlayers) && qd.fieldPlayers.some((fp) => (fp && fp.name && Number(fp.q) > 0));
+          const hasGk = Boolean(String(qd.gk || '').trim());
+          if (!hasPlayers && !hasGk) return;
           const qNum = Number(qd.quarter) || 1;
           const tStr = String(qd.team || '').trim();
           const isSideB = tStr === 'B' || tStr === teamBLabel || tStr.includes('동철') || (teamBLabel && teamBLabel !== 'B팀' && teamBLabel.includes(tStr));
@@ -7367,10 +7384,10 @@
 
         personalHtml = `
           <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-            <section class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm space-y-2.5">
-              <div class="flex items-center justify-between">
+            <section data-open-attendance-detail="1" role="button" tabindex="0" class="bg-white hover:border-emerald-400 hover:shadow-md rounded-2xl p-4 border border-slate-200/80 shadow-sm space-y-2.5 transition cursor-pointer">
+              <div class="flex items-center justify-between gap-2">
                 <h3 class="text-xs font-extrabold text-slate-700">📋 나의 출석 현황</h3>
-                <span class="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">${escapeHtml(formatQuarterLabel(curQuarter))}</span>
+                <span class="text-[11px] font-semibold text-emerald-700 hover:underline whitespace-nowrap">상세·순위 →</span>
               </div>
               ${(() => {
                 const schedByKey = new Map();
@@ -7562,6 +7579,11 @@
     }
 
     document.getElementById('homeView').addEventListener('click', (e) => {
+      const attCard = e.target.closest('[data-open-attendance-detail]');
+      if (attCard) {
+        if (typeof openAttendanceDetailModal === 'function') openAttendanceDetailModal();
+        return;
+      }
       const leaderBtn = e.target.closest('[data-home-leader]');
       if (leaderBtn) {
         const lName = leaderBtn.getAttribute('data-home-leader');
@@ -8946,6 +8968,7 @@
               if (Array.isArray(data.formations)) state.formations = data.formations;
               if (Array.isArray(data.challengeLogs)) state.challengeLogs = data.challengeLogs;
               if (Array.isArray(data.memberNames)) state.memberNames = data.memberNames;
+              if (data.attendanceCutlines && typeof data.attendanceCutlines === 'object') state.attendanceCutlines = data.attendanceCutlines;
               if (typeof data.totalMembers === 'number' && data.totalMembers > 0) state.totalMembers = data.totalMembers;
               if (data.visitorStats) renderVisitorStats(data.visitorStats);
               saveState();
@@ -11285,6 +11308,486 @@
       } else {
         footerEl.innerHTML = `<p class="text-[11px] text-center text-slate-500">출석 가능 시간: ${escapeHtml(openHm || '-')} ~ ${escapeHtml(closeHm || '-')}</p>`;
       }
+    }
+
+    // === 출석 상세 현황 모달 (내 출석 + 전체 순위 + 벌금 커트라인 + 시트 내보내기) ===
+    let attDetailMode = 'quarter'; // 'month' | 'quarter' | 'year'
+    let attDetailPeriod = '';
+    let attDetailSort = 'points'; // 'points' | 'rate' | 'name'
+    let attDetailSearch = '';
+    let attDetailOnlyBelow = false;
+
+    function resolveVoteIsoGlobal(v, sc) {
+      if (sc && /^\d{4}-\d{2}-\d{2}/.test(String(sc.date || ''))) return String(sc.date).slice(0, 10);
+      const raw = String((v && v.scheduleDate) || '').trim();
+      if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+      const kr = parseKoreanDateToIso(raw, true);
+      if (kr) return kr;
+      if (raw) {
+        const parsed = new Date(raw);
+        if (!Number.isNaN(parsed.getTime())) {
+          const kst = new Date(parsed.getTime() + (9 * 60 + parsed.getTimezoneOffset()) * 60000);
+          return `${kst.getFullYear()}-${String(kst.getMonth() + 1).padStart(2, '0')}-${String(kst.getDate()).padStart(2, '0')}`;
+        }
+      }
+      const sid = String((v && v.scheduleId) || '');
+      if (/^\d{4}-\d{2}-\d{2}/.test(sid)) return sid.slice(0, 10);
+      return '';
+    }
+
+    function getAttPeriodKeyFromIso(iso, mode) {
+      if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return '';
+      if (mode === 'year') return iso.slice(0, 4);
+      if (mode === 'month') return iso.slice(0, 7);
+      return getQuarterFromDate(iso) || '';
+    }
+
+    function formatAttPeriodLabel(key, mode) {
+      if (!key) return '-';
+      if (mode === 'year') return `${key}년`;
+      if (mode === 'month') {
+        const [y, m] = key.split('-');
+        return `${y}년 ${parseInt(m, 10)}월`;
+      }
+      return formatQuarterLabel(key);
+    }
+
+    function getAttAvailablePeriods(mode) {
+      const set = new Set();
+      const todayIso = getTodayKstStr();
+      const curKey = getAttPeriodKeyFromIso(todayIso, mode);
+      if (curKey) set.add(curKey);
+      const schedByKey = new Map();
+      (state.schedules || []).forEach((sc) => {
+        schedByKey.set(getScheduleVoteKey(sc), sc);
+        if (sc.date && isScheduleVotingEnabled(sc)) {
+          const k = getAttPeriodKeyFromIso(String(sc.date).slice(0, 10), mode);
+          if (k) set.add(k);
+        }
+      });
+      (Array.isArray(state.votes) ? state.votes : []).forEach((v) => {
+        const iso = resolveVoteIsoGlobal(v, schedByKey.get(v.scheduleId));
+        const k = getAttPeriodKeyFromIso(iso, mode);
+        if (k) set.add(k);
+      });
+      return Array.from(set).sort((a, b) => b.localeCompare(a));
+    }
+
+    function getAttCutline(mode, periodKey) {
+      const cfg = (state.attendanceCutlines && typeof state.attendanceCutlines === 'object') ? state.attendanceCutlines : {};
+      const bucket = (cfg[mode] && typeof cfg[mode] === 'object') ? cfg[mode] : {};
+      if (periodKey && bucket[periodKey] !== undefined && bucket[periodKey] !== '') {
+        return Number(bucket[periodKey]);
+      }
+      if (bucket.DEFAULT !== undefined && bucket.DEFAULT !== '') {
+        return Number(bucket.DEFAULT);
+      }
+      return null;
+    }
+
+    function computeAttendanceBoard(mode, periodKey) {
+      const todayIso = getTodayKstStr();
+      const schedByKey = new Map();
+      const validScheds = [];
+      (state.schedules || []).forEach((sc) => {
+        schedByKey.set(getScheduleVoteKey(sc), sc);
+        const iso = String(sc.date || '').slice(0, 10);
+        if (iso && iso <= todayIso && isScheduleVotingEnabled(sc) && getAttPeriodKeyFromIso(iso, mode) === periodKey) {
+          validScheds.push(sc);
+        }
+      });
+
+      const totalSched = validScheds.length;
+      const memberTeamMap = new Map();
+      const allNames = new Set(Array.isArray(state.memberNames) ? state.memberNames : []);
+      const voteList = Array.isArray(state.votes) ? state.votes : [];
+      voteList.forEach((v) => {
+        if (v.name) {
+          allNames.add(v.name);
+          if (v.team && !memberTeamMap.has(v.name)) memberTeamMap.set(v.name, String(v.team).trim());
+        }
+      });
+
+      const statsMap = new Map();
+      allNames.forEach((name) => {
+        statsMap.set(name, {
+          name,
+          team: memberTeamMap.get(name) || '',
+          checkedAttend: 0,
+          checkedStaff: 0,
+          checkedTotal: 0,
+          points: 0,
+          attendRate: 0,
+          records: []
+        });
+      });
+
+      voteList.forEach((v) => {
+        if (!v.name || !v.checkedInAt) return;
+        const sc = schedByKey.get(v.scheduleId);
+        const effDate = resolveVoteIsoGlobal(v, sc);
+        if (getAttPeriodKeyFromIso(effDate, mode) !== periodKey) return;
+        const st = String(v.status || '');
+        const isStaff = st.startsWith('운영지원');
+        if (st !== '참석' && st !== '팀장참석' && !isStaff) return;
+
+        const cat = (sc && sc.category) || v.category || '정기';
+        const defaultPts = cat === '정기' ? 3 : (cat === '비정기' ? 2 : 0);
+        const votePts = v.attendancePoints;
+        const rawAttPts = (votePts !== undefined && votePts !== null && String(votePts).trim() !== '' && !Number.isNaN(Number(votePts)))
+          ? votePts
+          : (sc ? sc.attendancePoints : undefined);
+        const pts = (rawAttPts !== undefined && rawAttPts !== null && String(rawAttPts).trim() !== '' && !Number.isNaN(Number(rawAttPts))) ? Number(rawAttPts) : defaultPts;
+
+        if (!statsMap.has(v.name)) {
+          statsMap.set(v.name, {
+            name: v.name,
+            team: String(v.team || '').trim(),
+            checkedAttend: 0,
+            checkedStaff: 0,
+            checkedTotal: 0,
+            points: 0,
+            attendRate: 0,
+            records: []
+          });
+        }
+        const entry = statsMap.get(v.name);
+        if (v.team && !entry.team) entry.team = String(v.team).trim();
+        entry.points += (Number.isNaN(pts) ? 0 : pts);
+        entry.checkedTotal += 1;
+        if (isStaff) entry.checkedStaff += 1;
+        else entry.checkedAttend += 1;
+        entry.records.push({
+          date: effDate,
+          category: cat,
+          isStaff,
+          points: Number.isNaN(pts) ? 0 : pts,
+          hm: formatIsoToKstHM(v.checkedInAt)
+        });
+      });
+
+      const cutline = getAttCutline(mode, periodKey);
+      const rows = Array.from(statsMap.values()).map((r) => {
+        const denom = Math.max(totalSched, r.checkedTotal, 1);
+        r.attendRate = (totalSched > 0 || r.checkedTotal > 0) ? Math.min(100, Math.round((r.checkedTotal / denom) * 100)) : 0;
+        r.records.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+        if (cutline !== null && !Number.isNaN(cutline)) {
+          r.belowCutline = r.points < cutline;
+          r.shortfall = Math.max(0, cutline - r.points);
+          r.fineStatus = r.belowCutline ? '미달' : '통과';
+        } else {
+          r.belowCutline = false;
+          r.shortfall = 0;
+          r.fineStatus = '-';
+        }
+        return r;
+      });
+
+      // Rank by points desc, checkedTotal desc, name asc
+      const ranked = rows.slice().sort((a, b) => b.points - a.points || b.checkedTotal - a.checkedTotal || a.name.localeCompare(b.name, 'ko'));
+      let prevPts = null;
+      let prevRank = 0;
+      ranked.forEach((r, idx) => {
+        if (prevPts !== r.points) {
+          prevRank = idx + 1;
+          prevPts = r.points;
+        }
+        r.rank = prevRank;
+      });
+
+      return { rows: ranked, totalSched, cutline };
+    }
+
+    function renderAttendanceDetailModal() {
+      const bodyEl = document.getElementById('attendanceDetailModalBody');
+      if (!bodyEl) return;
+
+      const periods = getAttAvailablePeriods(attDetailMode);
+      if (!attDetailPeriod || !periods.includes(attDetailPeriod)) {
+        attDetailPeriod = periods[0] || getAttPeriodKeyFromIso(getTodayKstStr(), attDetailMode);
+      }
+      const { rows, totalSched, cutline } = computeAttendanceBoard(attDetailMode, attDetailPeriod);
+      const user = getVoteUser();
+      const isAdmin = isVoteAdmin();
+      const myRow = user ? rows.find((r) => r.name === user.name) : null;
+
+      const totalCount = rows.length;
+      const belowCount = cutline !== null ? rows.filter((r) => r.belowCutline).length : 0;
+      const passCount = cutline !== null ? totalCount - belowCount : totalCount;
+      const avgPts = totalCount > 0 ? (rows.reduce((s, r) => s + r.points, 0) / totalCount).toFixed(1) : '0.0';
+
+      const myHtml = myRow ? `
+        <section class="rounded-2xl border ${myRow.belowCutline ? 'border-rose-200 bg-rose-50/50' : 'border-emerald-200 bg-emerald-50/50'} p-4 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="text-sm font-extrabold text-slate-900">👤 내 출석 (${escapeHtml(myRow.name)})</span>
+              <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-700">${myRow.rank}위 / ${totalCount}명</span>
+            </div>
+            ${cutline !== null
+              ? (myRow.belowCutline
+                  ? `<span class="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-rose-600 text-white">⚠️ 벌금 대상 (-${myRow.shortfall}점)</span>`
+                  : `<span class="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-emerald-600 text-white">✓ 커트라인 통과</span>`)
+              : `<span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-white border border-slate-200 text-slate-500">커트라인 미설정</span>`}
+          </div>
+          <div class="grid grid-cols-3 gap-2 text-center">
+            <div class="bg-white/90 rounded-xl p-2 border border-slate-200/70">
+              <p class="text-[10px] font-semibold text-slate-500">출석 점수</p>
+              <p class="text-lg font-black ${myRow.belowCutline ? 'text-rose-600' : 'text-emerald-700'}">${myRow.points}점</p>
+            </div>
+            <div class="bg-white/90 rounded-xl p-2 border border-slate-200/70">
+              <p class="text-[10px] font-semibold text-slate-500">현장 출석</p>
+              <p class="text-lg font-black text-slate-800">${myRow.checkedTotal}회</p>
+              <p class="text-[9px] text-slate-400">경기 ${myRow.checkedAttend} · 운영 ${myRow.checkedStaff}</p>
+            </div>
+            <div class="bg-white/90 rounded-xl p-2 border border-slate-200/70">
+              <p class="text-[10px] font-semibold text-slate-500">출석률</p>
+              <p class="text-lg font-black text-slate-800">${myRow.attendRate}%</p>
+              <p class="text-[9px] text-slate-400">일정 ${totalSched}회 기준</p>
+            </div>
+          </div>
+          ${myRow.records.length > 0 ? `
+            <div class="flex flex-wrap gap-1.5 pt-1">
+              ${myRow.records.map((rec) => `<span class="inline-flex items-center gap-1 text-[10px] font-semibold bg-white border border-slate-200/90 px-2 py-0.5 rounded-lg text-slate-700">${escapeHtml(rec.date.slice(5).replace('-', '/'))} <span class="${rec.isStaff ? 'text-indigo-700' : 'text-emerald-700'} font-bold">${rec.isStaff ? '운영' : escapeHtml(rec.category)}</span> +${rec.points}P</span>`).join('')}
+            </div>
+          ` : '<p class="text-[11px] text-slate-500">이 기간에 완료된 현장 출석 기록이 없습니다.</p>'}
+        </section>
+      ` : '';
+
+      const adminBarHtml = isAdmin ? `
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-[11px] font-extrabold text-amber-900">벌금 커트라인</span>
+            <input id="attCutlineInput" type="number" min="0" step="1" value="${cutline !== null ? cutline : ''}" placeholder="예: 12" class="w-20 rounded-lg border border-amber-300 bg-white px-2 py-1 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-400" />
+            <span class="text-[11px] text-amber-800 font-semibold">점 미만 미달</span>
+            <button type="button" id="saveAttCutlineBtn" class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold transition cursor-pointer">저장</button>
+          </div>
+          <button type="button" id="syncAttSheetBtn" class="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold transition cursor-pointer">구글 시트 내보내기</button>
+        </div>
+      ` : '';
+
+      let filtered = rows.slice();
+      const q = attDetailSearch.trim().toLowerCase();
+      if (q) filtered = filtered.filter((r) => String(r.name || '').toLowerCase().includes(q) || String(r.team || '').toLowerCase().includes(q));
+      if (attDetailOnlyBelow && cutline !== null) filtered = filtered.filter((r) => r.belowCutline);
+      if (attDetailSort === 'rate') {
+        filtered.sort((a, b) => b.attendRate - a.attendRate || b.points - a.points || a.name.localeCompare(b.name, 'ko'));
+      } else if (attDetailSort === 'name') {
+        filtered.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+      }
+
+      const tableRowsHtml = filtered.length > 0 ? filtered.map((r) => {
+        const isMe = user && r.name === user.name;
+        const rowCls = r.belowCutline
+          ? 'bg-rose-50/70 hover:bg-rose-50'
+          : (isMe ? 'bg-emerald-50/70 hover:bg-emerald-50' : 'hover:bg-slate-50');
+        const statusBadge = cutline === null
+          ? '<span class="text-[10px] text-slate-400">-</span>'
+          : (r.belowCutline
+              ? `<span class="inline-flex items-center px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-extrabold whitespace-nowrap">미달 -${r.shortfall}P</span>`
+              : `<span class="inline-flex items-center px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold whitespace-nowrap">통과</span>`);
+        return `
+          <tr class="border-t border-slate-100 ${rowCls}">
+            <td class="py-2 px-2 text-center font-bold text-slate-500 tabular-nums">${r.rank}</td>
+            <td class="py-2 px-2 font-extrabold text-slate-900 whitespace-nowrap">${escapeHtml(r.name)}${isMe ? ' <span class="text-[9px] text-emerald-700 font-bold">(나)</span>' : ''}</td>
+            <td class="py-2 px-2 text-slate-500 text-[11px] whitespace-nowrap">${escapeHtml(String(r.team || '-').replace(/^팀\s*/, ''))}</td>
+            <td class="py-2 px-2 text-center tabular-nums text-slate-700 whitespace-nowrap">${r.checkedTotal}회 <span class="text-[10px] text-slate-400">(${r.checkedAttend}/${r.checkedStaff})</span></td>
+            <td class="py-2 px-2 text-center tabular-nums text-slate-700">${r.attendRate}%</td>
+            <td class="py-2 px-2 text-center font-extrabold tabular-nums ${r.belowCutline ? 'text-rose-600' : 'text-emerald-700'}">${r.points}점</td>
+            <td class="py-2 px-2 text-center">${statusBadge}</td>
+          </tr>
+        `;
+      }).join('') : `<tr><td colspan="7" class="py-6 text-center text-slate-400">조건에 맞는 회원이 없습니다.</td></tr>`;
+
+      bodyEl.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200/80">
+            ${[['month', '월별'], ['quarter', '분기별'], ['year', '연간']].map(([m, lbl]) => `
+              <button type="button" data-att-mode="${m}" class="px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${attDetailMode === m ? 'bg-emerald-700 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'}">${lbl}</button>
+            `).join('')}
+          </div>
+          <select id="attDetailPeriodSelect" class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500">
+            ${periods.map((pk) => `<option value="${escapeHtml(pk)}" ${pk === attDetailPeriod ? 'selected' : ''}>${escapeHtml(formatAttPeriodLabel(pk, attDetailMode))}</option>`).join('')}
+          </select>
+        </div>
+        ${myHtml}
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+          <div class="rounded-xl border border-slate-200 bg-slate-50 p-2.5"><p class="text-[10px] font-semibold text-slate-500">전체 인원</p><p class="text-base font-extrabold text-slate-900">${totalCount}명</p></div>
+          <div class="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5"><p class="text-[10px] font-semibold text-emerald-700">통과</p><p class="text-base font-extrabold text-emerald-700">${passCount}명</p></div>
+          <div class="rounded-xl border border-rose-200 bg-rose-50 p-2.5"><p class="text-[10px] font-semibold text-rose-700">벌금 대상</p><p class="text-base font-extrabold text-rose-600">${cutline !== null ? `${belowCount}명` : '-'}</p></div>
+          <div class="rounded-xl border border-slate-200 bg-slate-50 p-2.5"><p class="text-[10px] font-semibold text-slate-500">평균 점수</p><p class="text-base font-extrabold text-slate-900">${avgPts}점</p></div>
+        </div>
+        ${adminBarHtml}
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-1.5 flex-1 min-w-[200px]">
+            <input id="attDetailSearchInput" type="text" value="${escapeHtml(attDetailSearch)}" placeholder="이름·소속팀 검색" class="flex-1 min-w-[140px] max-w-[220px] rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            ${cutline !== null ? `<button type="button" id="toggleAttOnlyBelowBtn" class="px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer ${attDetailOnlyBelow ? 'bg-rose-600 text-white border-rose-600' : 'bg-white text-rose-700 border-rose-200 hover:bg-rose-50'}">미달자만 보기 (${belowCount})</button>` : ''}
+          </div>
+          <div class="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200/80">
+            ${[['points', '점수 순'], ['rate', '출석률 순'], ['name', '가나다 순']].map(([sKey, lbl]) => `
+              <button type="button" data-att-sort="${sKey}" class="px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${attDetailSort === sKey ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}">${lbl}</button>
+            `).join('')}
+          </div>
+        </div>
+        <div class="overflow-x-auto rounded-xl border border-slate-200">
+          <table class="w-full text-left border-collapse">
+            <thead class="bg-slate-50 text-[10px] font-bold text-slate-500 uppercase">
+              <tr>
+                <th class="py-2 px-2 text-center w-10">순위</th>
+                <th class="py-2 px-2">이름</th>
+                <th class="py-2 px-2">소속</th>
+                <th class="py-2 px-2 text-center">출석(경기/운영)</th>
+                <th class="py-2 px-2 text-center">출석률</th>
+                <th class="py-2 px-2 text-center">점수</th>
+                <th class="py-2 px-2 text-center">벌금 기준</th>
+              </tr>
+            </thead>
+            <tbody>${tableRowsHtml}</tbody>
+          </table>
+        </div>
+      `;
+
+      const pSel = document.getElementById('attDetailPeriodSelect');
+      if (pSel) pSel.addEventListener('change', () => { attDetailPeriod = pSel.value; renderAttendanceDetailModal(); });
+      const sInp = document.getElementById('attDetailSearchInput');
+      if (sInp) {
+        sInp.addEventListener('input', () => {
+          const pos = sInp.selectionStart || sInp.value.length;
+          attDetailSearch = sInp.value;
+          renderAttendanceDetailModal();
+          const newInp = document.getElementById('attDetailSearchInput');
+          if (newInp) { newInp.focus(); try { newInp.setSelectionRange(pos, pos); } catch (e) {} }
+        });
+      }
+    }
+
+    function openAttendanceDetailModal() {
+      const modal = document.getElementById('attendanceDetailModal');
+      if (!modal) return;
+      attDetailMode = 'quarter';
+      attDetailPeriod = '';
+      attDetailOnlyBelow = false;
+      renderAttendanceDetailModal();
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeAttendanceDetailModal() {
+      const modal = document.getElementById('attendanceDetailModal');
+      if (!modal) return;
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+    }
+
+    const _attDetailModalEl = document.getElementById('attendanceDetailModal');
+    const _closeAttDetailBtn = document.getElementById('closeAttendanceDetailModalBtn');
+    if (_closeAttDetailBtn) _closeAttDetailBtn.addEventListener('click', closeAttendanceDetailModal);
+    if (_attDetailModalEl) {
+      _attDetailModalEl.addEventListener('click', async (e) => {
+        if (e.target === _attDetailModalEl) { closeAttendanceDetailModal(); return; }
+        const mBtn = e.target.closest('[data-att-mode]');
+        if (mBtn) {
+          attDetailMode = mBtn.getAttribute('data-att-mode') || 'quarter';
+          attDetailPeriod = '';
+          attDetailOnlyBelow = false;
+          renderAttendanceDetailModal();
+          return;
+        }
+        const stBtn = e.target.closest('[data-att-sort]');
+        if (stBtn) {
+          attDetailSort = stBtn.getAttribute('data-att-sort') || 'points';
+          renderAttendanceDetailModal();
+          return;
+        }
+        if (e.target.closest('#toggleAttOnlyBelowBtn')) {
+          attDetailOnlyBelow = !attDetailOnlyBelow;
+          renderAttendanceDetailModal();
+          return;
+        }
+        const saveCutBtn = e.target.closest('#saveAttCutlineBtn');
+        if (saveCutBtn) {
+          const user = getVoteUser();
+          const apiUrl = getVoteApiUrl();
+          const inp = document.getElementById('attCutlineInput');
+          if (!user || !apiUrl || !inp) return;
+          const raw = inp.value.trim();
+          saveCutBtn.disabled = true;
+          try {
+            const res = await fetch(apiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({
+                action: 'saveAttendanceCutline',
+                name: user.name,
+                pin: user.pin,
+                mode: attDetailMode,
+                periodKey: attDetailPeriod,
+                cutline: raw === '' ? '' : Number(raw)
+              })
+            });
+            const data = await res.json();
+            if (!data || !data.ok) {
+              showToast((data && data.error) || '커트라인 저장에 실패했습니다.');
+              return;
+            }
+            if (data.attendanceCutlines) state.attendanceCutlines = data.attendanceCutlines;
+            saveState();
+            renderAttendanceDetailModal();
+            showToast('벌금 커트라인이 저장되었습니다.');
+          } catch (err) {
+            showToast('서버 연결에 실패했습니다.');
+          } finally {
+            saveCutBtn.disabled = false;
+          }
+          return;
+        }
+        const syncBtn = e.target.closest('#syncAttSheetBtn');
+        if (syncBtn) {
+          const user = getVoteUser();
+          const apiUrl = getVoteApiUrl();
+          if (!user || !apiUrl) return;
+          const { rows, totalSched, cutline } = computeAttendanceBoard(attDetailMode, attDetailPeriod);
+          syncBtn.disabled = true;
+          syncBtn.textContent = '내보내는 중...';
+          try {
+            const payloadRows = rows.map((r) => ({
+              name: r.name,
+              team: r.team,
+              checkedTotal: r.checkedTotal,
+              checkedAttend: r.checkedAttend,
+              checkedStaff: r.checkedStaff,
+              totalSched,
+              attendRate: r.attendRate,
+              points: r.points,
+              fineStatus: r.fineStatus,
+              shortfall: r.shortfall
+            }));
+            const res = await fetch(apiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({
+                action: 'syncAttendanceSheet',
+                name: user.name,
+                pin: user.pin,
+                mode: attDetailMode,
+                periodKey: attDetailPeriod,
+                cutline: cutline === null ? '' : cutline,
+                rows: payloadRows
+              })
+            });
+            const data = await res.json();
+            if (!data || !data.ok) {
+              showToast((data && data.error) || '구글 시트 내보내기에 실패했습니다.');
+              return;
+            }
+            showToast(`구글 시트 '출석 현황' 탭에 ${data.rowCount}명을 저장했습니다.`);
+          } catch (err) {
+            showToast('서버 연결에 실패했습니다.');
+          } finally {
+            syncBtn.disabled = false;
+            syncBtn.textContent = '구글 시트 내보내기';
+          }
+        }
+      });
     }
 
     function openCheckInStatusModal(voteKey) {
