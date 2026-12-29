@@ -7328,7 +7328,26 @@
       } else {
         // 2a. 나의 출석 현황
         const pastOrTodayMatches = (state.schedules || []).filter((s) => s.date && s.date <= todayStr && isScheduleVotingEnabled(s) && getQuarterFromDate(s.date) === curQuarter);
-        const myVotes = (Array.isArray(state.votes) ? state.votes : []).filter((v) => v.name === user.name && getQuarterFromDate(v.scheduleDate) === curQuarter);
+        const resolveVoteIsoDate = (v, sc) => {
+          if (sc && /^\d{4}-\d{2}-\d{2}/.test(String(sc.date || ''))) return String(sc.date).slice(0, 10);
+          const raw = String((v && v.scheduleDate) || '').trim();
+          if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+          const kr = parseKoreanDateToIso(raw, true);
+          if (kr) return kr;
+          if (raw) {
+            const parsed = new Date(raw);
+            if (!Number.isNaN(parsed.getTime())) {
+              const kst = new Date(parsed.getTime() + (9 * 60 + parsed.getTimezoneOffset()) * 60000);
+              return `${kst.getFullYear()}-${String(kst.getMonth() + 1).padStart(2, '0')}-${String(kst.getDate()).padStart(2, '0')}`;
+            }
+          }
+          const sid = String((v && v.scheduleId) || '');
+          if (/^\d{4}-\d{2}-\d{2}/.test(sid)) return sid.slice(0, 10);
+          return '';
+        };
+        const schedByKeyEarly = new Map();
+        (state.schedules || []).forEach((sc) => schedByKeyEarly.set(getScheduleVoteKey(sc), sc));
+        const myVotes = (Array.isArray(state.votes) ? state.votes : []).filter((v) => v.name === user.name && getQuarterFromDate(resolveVoteIsoDate(v, schedByKeyEarly.get(v.scheduleId))) === curQuarter);
         const myAttendVotes = myVotes.filter((v) => v.status === '참석' || v.status === '팀장참석').length;
         const myCheckIns = myVotes.filter((v) => Boolean(v.checkedInAt)).length;
         const schedDenom = Math.max(pastOrTodayMatches.length, myAttendVotes, 1);
@@ -7362,8 +7381,7 @@
                 (Array.isArray(state.votes) ? state.votes : []).forEach((v) => {
                   if (v.name !== user.name || !v.checkedInAt) return;
                   const sc = schedByKey.get(v.scheduleId);
-                  const rawEffDate = v.scheduleDate || (sc && sc.date) || '';
-                  const effDate = /^\d{4}-\d{2}-\d{2}/.test(String(rawEffDate)) ? String(rawEffDate).slice(0, 10) : (parseKoreanDateToIso(String(rawEffDate), true) || String(rawEffDate));
+                  const effDate = resolveVoteIsoDate(v, sc);
                   if (getQuarterFromDate(effDate) !== curQuarter) return;
                   const st = String(v.status || '');
                   const isStaff = st.startsWith('운영지원');
