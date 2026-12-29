@@ -7775,7 +7775,7 @@
     });
 
     const SHEET_ID_KEY = 'fc_foreon_google_sheet_id';
-    const DEFAULT_SHEET_ID = '1Z7jW-XofwUsMFo8T5Z-Dnyh5tPXW7eHwqQlV15j-Cco';
+    const DEFAULT_SHEET_ID = '';
 
     function extractSheetId(input) {
       const trimmed = (input || '').trim();
@@ -7899,7 +7899,50 @@
       });
     }
 
+    let _publicSheetsCache = null;
+    let _publicSheetsCacheTs = 0;
+
+    function resetPublicSheetsCache() {
+      _publicSheetsCache = null;
+      _publicSheetsCacheTs = 0;
+    }
+
+    async function fetchPublicSheetsBatch(forceRefresh) {
+      const apiUrl = getVoteApiUrl();
+      if (!apiUrl) throw new Error('Apps Script 서버 URL이 설정되지 않았습니다.');
+      const now = Date.now();
+      if (!forceRefresh && _publicSheetsCache && (now - _publicSheetsCacheTs) < 5000) {
+        return _publicSheetsCache;
+      }
+      const sep = apiUrl.includes('?') ? '&' : '?';
+      const p = (async () => {
+        const res = await fetch(`${apiUrl}${sep}action=getPublicSheets`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (!data || !data.ok) {
+          throw new Error((data && data.error) || '시트 데이터 조회 실패');
+        }
+        if (!data.sheets || typeof data.sheets !== 'object') {
+          throw new Error('Apps Script를 새 버전으로 재배포해 주세요.');
+        }
+        return data.sheets;
+      })();
+      _publicSheetsCache = p;
+      _publicSheetsCacheTs = now;
+      try {
+        return await p;
+      } catch (err) {
+        if (_publicSheetsCache === p) resetPublicSheetsCache();
+        throw err;
+      }
+    }
+
     async function fetchSheetCsv(sheetId, sheetName) {
+      // 기본값(비공개 시트 보호): Apps Script 경유 조회 사용
+      if (!sheetId && getVoteApiUrl()) {
+        const sheets = await fetchPublicSheetsBatch(false);
+        return Array.isArray(sheets[sheetName]) ? sheets[sheetName] : [];
+      }
       const hdrParam = (sheetName === '일정' || sheetName === '분기별 팀장') ? '&headers=1' : '';
       const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}${hdrParam}`;
       try {
@@ -8216,7 +8259,7 @@
     }
 
     async function syncChallengeFromGoogleSheet(chSheetId) {
-      if (!chSheetId) return false;
+      if (!chSheetId && !getVoteApiUrl()) return false;
       const tabCandidates = ['참여 현황', '참여현황', '챌린지', '챌린지 참여 현황'];
       let rows = null;
       for (const tabName of tabCandidates) {
@@ -8331,7 +8374,7 @@
     }
 
     async function syncPartnersFromGoogleSheet(sheetId) {
-      if (!sheetId) return false;
+      if (!sheetId && !getVoteApiUrl()) return false;
       const tabCandidates = ['제휴 업체', '제휴업체'];
       let rows = null;
       let headerIdx = -1;
@@ -8576,7 +8619,6 @@
           const vk = getScheduleVoteKey(targetSched);
           const myVote = (Array.isArray(state.votes) ? state.votes : []).find((v) => v.scheduleId === vk && v.name === user.name);
           const myStatus = myVote ? myVote.status : '';
-      const myComment = myVote ? String(myVote.comment || '').trim() : '';
           const cat = targetSched.category || '정기';
           const checkedAt = myVote && myVote.checkedInAt ? myVote.checkedInAt : '';
           const hm = checkedAt ? formatIsoToKstHM(checkedAt) : '';
@@ -8783,6 +8825,7 @@
       const apiReady = Boolean(getVoteApiUrl());
       const myVote = user ? sum.allVotes.find((v) => v.name === user.name) : null;
       const myStatus = myVote ? myVote.status : '';
+      const myComment = myVote ? String(myVote.comment || '').trim() : '';
       const voteNotOpenYet = isScheduleVoteNotOpenYet(s.date, cat, s.voteOpenAt);
       const voteClosed = isScheduleVoteClosed(s.date, s.time, s.voteCloseAt);
       const sTitle = `${formatKoreanDateWithDay(s.date)} ${s.location || ''}`.trim();
@@ -8894,7 +8937,7 @@
           }
         } catch (e) {}
       }
-      if (!sheetId) return false;
+      if (apiUrl || !sheetId) return false;
       try {
         const rows = await fetchSheetCsv(sheetId, '투표 현황').catch(() => null);
         if (!Array.isArray(rows) || rows.length < 1) return false;
@@ -9339,6 +9382,7 @@
           const saved = localStorage.getItem(SHEET_ID_KEY);
           if (saved && saved !== 'UNLINKED') sheetId = saved;
         } catch (e) {}
+        resetPublicSheetsCache();
         const errs = [];
         try {
           await syncFromGoogleSheet(sheetId, true);
@@ -9438,24 +9482,25 @@
     try {
       const savedSheetId = localStorage.getItem(SHEET_ID_KEY);
       const autoSheetId = savedSheetId === 'UNLINKED' ? null : (savedSheetId || DEFAULT_SHEET_ID);
-      if (autoSheetId) {
-        syncFromGoogleSheet(autoSheetId, true).catch(() => {});
-        syncChallengeFromGoogleSheet(autoSheetId).then((ok) => {
+      const canAutoSync = savedSheetId !== 'UNLINKED' && Boolean(autoSheetId || getVoteApiUrl());
+      if (canAutoSync) {
+        syncFromGoogleSheet(autoSheetId || '', true).catch(() => {});
+        syncChallengeFromGoogleSheet(autoSheetId || '').then((ok) => {
           if (ok) {
             saveState();
             renderChallengeView();
           }
         }).catch(() => {});
-        syncPartnersFromGoogleSheet(autoSheetId).then((ok) => {
+        syncPartnersFromGoogleSheet(autoSheetId || '').then((ok) => {
           if (ok) {
             saveState();
             renderPartnersView();
           }
         }).catch(() => {});
-        syncVotesFromServer(autoSheetId).catch(() => {});
+        syncVotesFromServer(autoSheetId || '').catch(() => {});
       }
     } catch (e) {
-      if (DEFAULT_SHEET_ID) {
+      if (DEFAULT_SHEET_ID || getVoteApiUrl()) {
         syncFromGoogleSheet(DEFAULT_SHEET_ID, true).catch(() => {});
         syncChallengeFromGoogleSheet(DEFAULT_SHEET_ID).then((ok) => {
           if (ok) {
@@ -9470,7 +9515,7 @@
           }
         }).catch(() => {});
         refreshVoteUserRole().catch(() => {});
-    syncVotesFromServer(DEFAULT_SHEET_ID).catch(() => {});
+        syncVotesFromServer(DEFAULT_SHEET_ID).catch(() => {});
       }
     }
 
