@@ -2309,13 +2309,19 @@
           return false;
         };
 
+        const activeQuarters = new Set();
+        m.quarterDetails.forEach((d) => {
+          const hp = Array.isArray(d.fieldPlayers) && d.fieldPlayers.some((fp) => (fp && fp.name && Number(fp.q) > 0));
+          const hg = Boolean(String(d.gk || '').trim());
+          if (hp || hg) activeQuarters.add(Number(d.quarter) || 1);
+        });
+        qEvents.forEach((ev) => activeQuarters.add(Number(ev.quarter) || 1));
+
         m.quarterDetails.forEach((qd) => {
           const coachName = String(qd.coach || '').trim();
           if (!coachName) return;
-          const hasPlayers = Array.isArray(qd.fieldPlayers) && qd.fieldPlayers.some((fp) => (fp && fp.name && Number(fp.q) > 0));
-          const hasGk = Boolean(String(qd.gk || '').trim());
-          if (!hasPlayers && !hasGk) return;
           const qNum = Number(qd.quarter) || 1;
+          if (!activeQuarters.has(qNum)) return;
           const tStr = String(qd.team || '').trim();
           const isSideB = tStr === 'B' || tStr === teamBLabel || tStr.includes('동철') || (teamBLabel && teamBLabel !== 'B팀' && teamBLabel.includes(tStr));
           const qList = qEvents.filter((ev) => Number(ev.quarter) === qNum);
@@ -6266,7 +6272,7 @@
           const fpMap = new Map();
           st.on.forEach((p) => { if (p.name !== st.gk) fpMap.set(p.name, p.q); });
           st.subs.forEach((s) => { if (s.outName !== st.gk) fpMap.set(s.outName, 0.5); });
-          if (fpMap.size > 0 || st.gk || coach || st.subs.length > 0) {
+          if (fpMap.size > 0 || st.gk || st.subs.length > 0) {
             const fieldPlayersText = Array.from(fpMap.entries()).map(([n, val]) => `${n}(${val})`).join(', ');
             const subsText = st.subs.map((s) => `${s.outName}→${s.inName}(0.5Q)`).join(', ');
             quarterDetailsPayload.push({
