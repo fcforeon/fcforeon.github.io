@@ -2387,37 +2387,47 @@
 
     let lastRenderedPlayersMap = new Map();
 
-    function openPlayerDetailModal(playerName) {
-      const p = lastRenderedPlayersMap.get(playerName);
-      if (!p) return;
-      const modal = document.getElementById('playerDetailModal');
-      const titleEl = document.getElementById('playerDetailModalTitle');
-      const teamBadge = document.getElementById('playerDetailTeamBadge');
-      const subEl = document.getElementById('playerDetailSubtitle');
+    let _pdCurrentPlayer = null;
+    let _pdCurrentCoach = null;
+    let _pdActiveTab = 'match'; // 'match' | 'quarter' | 'gk' | 'coach'
+
+    function renderPlayerDetailModalBody() {
+      const p = _pdCurrentPlayer;
+      const c = _pdCurrentCoach;
       const bodyEl = document.getElementById('playerDetailModalBody');
-      if (!modal || !bodyEl) return;
+      if (!p || !bodyEl) return;
 
-      const periodSel = document.getElementById('periodValueSelect');
-      const periodLabel = periodSel && periodSel.options[periodSel.selectedIndex] ? periodSel.options[periodSel.selectedIndex].text : '전체';
-      const mtSel = document.getElementById('playerMatchTypeFilterSelect');
-      const mtLabel = mtSel && mtSel.options[mtSel.selectedIndex] ? mtSel.options[mtSel.selectedIndex].text : '통합';
+      const hasGk = (Number(p.gkQuarters) || 0) > 0;
+      const hasCoach = Boolean(c && (Number(c.quarters) || 0) > 0);
 
-      titleEl.textContent = p.name;
-      const [pLblA, pLblB] = getCurrentPlayerPeriodTeamLabels();
-      if (p.quarterlyTeam === 'A') {
-        teamBadge.textContent = pLblA;
-        teamBadge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700';
-      } else if (p.quarterlyTeam === 'B') {
-        teamBadge.textContent = pLblB;
-        teamBadge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-md bg-rose-50 text-rose-700';
-      } else {
-        teamBadge.textContent = '이벤트';
-        teamBadge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 text-amber-700';
-      }
-      if (p.cupWins > 0) {
-        teamBadge.textContent = `${teamBadge.textContent} · 🏆 우승 ${p.cupWins}회`;
-      }
-      subEl.textContent = `${periodLabel} · ${mtLabel}`;
+      const cupWinsCardHtml = (p.cupWins > 0) ? `
+        <div class="bg-amber-50/90 border border-amber-200 rounded-xl p-3">
+          <p class="text-xs font-extrabold text-amber-800">🏆 컵대회 우승 (${p.cupWins}회)</p>
+          <ul class="mt-1 space-y-0.5">
+            ${(Array.isArray(p.cupWinList) ? p.cupWinList : []).map((cw) => `
+              <li class="text-[11px] font-semibold text-amber-900">· ${escapeHtml(cw.date)}${cw.note ? ` · ${escapeHtml(cw.note)}` : ''} · ${escapeHtml(cw.team)}</li>
+            `).join('')}
+          </ul>
+        </div>
+      ` : '';
+
+      const tabs = [
+        ['match', '경기', true],
+        ['quarter', '쿼터', true],
+        ['gk', '🧤 키퍼', hasGk],
+        ['coach', '👔 감독', hasCoach]
+      ];
+      const tabBarHtml = `
+        <div class="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1 border border-slate-200/80">
+          ${tabs.map(([key, label, hasData]) => {
+            const active = _pdActiveTab === key;
+            const cls = active
+              ? 'bg-white text-emerald-800 shadow-sm font-extrabold'
+              : (hasData ? 'text-slate-600 hover:text-slate-900 font-semibold' : 'text-slate-400 hover:text-slate-600 font-medium');
+            return `<button type="button" data-pd-tab="${key}" class="py-1.5 px-1 rounded-lg text-[11px] transition cursor-pointer ${cls}">${label}</button>`;
+          }).join('')}
+        </div>
+      `;
 
       const formHtml = (p.recent5 && p.recent5.length > 0)
         ? p.recent5.map((r) => {
@@ -2445,39 +2455,156 @@
           `).join('')
         : '<p class="text-xs text-slate-400">득점-도움 합작 기록이 아직 없습니다.</p>';
 
-      const cupWinsCardHtml = (p.cupWins > 0) ? `
-        <div class="bg-amber-50/90 border border-amber-200 rounded-xl p-3 mb-2.5">
-          <p class="text-xs font-extrabold text-amber-800">🏆 컵대회 우승 (${p.cupWins}회)</p>
-          <ul class="mt-1 space-y-0.5">
-            ${(Array.isArray(p.cupWinList) ? p.cupWinList : []).map((cw) => `
-              <li class="text-[11px] font-semibold text-amber-900">· ${escapeHtml(cw.date)}${cw.note ? ` · ${escapeHtml(cw.note)}` : ''} · ${escapeHtml(cw.team)}</li>
-            `).join('')}
-          </ul>
-        </div>
-      ` : '';
-      bodyEl.innerHTML = `
-        ${cupWinsCardHtml}
-        <div class="grid grid-cols-2 gap-2.5">
-          <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
-            <p class="text-[11px] font-semibold text-slate-500">경기 전적 (${p.matches}경기)</p>
-            <p class="text-sm font-extrabold text-slate-900 mt-0.5">${p.wins}승 ${p.draws}무 ${p.losses}패 <span class="text-emerald-700">(${p.winRate}%)</span></p>
-            <p class="text-[11px] text-slate-500 mt-1">${p.goals}골 · ${p.assists}도움 · <b>${p.points}P</b></p>
+      let panelHtml = '';
+      if (_pdActiveTab === 'match') {
+        panelHtml = `
+          <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200/70 space-y-2.5">
+            <div class="flex items-baseline justify-between">
+              <p class="text-[11px] font-semibold text-slate-500">전체 경기 전적 (${p.matches || 0}경기)</p>
+              <span class="text-sm font-extrabold text-emerald-700">${p.winRate || 0}% 승률</span>
+            </div>
+            <div class="grid grid-cols-4 gap-1.5 text-center">
+              <div class="bg-white rounded-lg py-2 border border-slate-200/60"><p class="text-[10px] text-slate-400">승/무/패</p><p class="text-xs font-extrabold text-slate-900 mt-0.5">${p.wins || 0}/${p.draws || 0}/${p.losses || 0}</p></div>
+              <div class="bg-white rounded-lg py-2 border border-slate-200/60"><p class="text-[10px] text-slate-400">득점</p><p class="text-sm font-extrabold text-blue-700">${p.goals || 0}</p></div>
+              <div class="bg-white rounded-lg py-2 border border-slate-200/60"><p class="text-[10px] text-slate-400">도움</p><p class="text-sm font-extrabold text-teal-700">${p.assists || 0}</p></div>
+              <div class="bg-white rounded-lg py-2 border border-slate-200/60"><p class="text-[10px] text-slate-400">공격P</p><p class="text-sm font-extrabold text-emerald-700">${p.points || 0}</p></div>
+            </div>
           </div>
-          <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
-            <p class="text-[11px] font-semibold text-slate-500">쿼터 기록 (${fmtStatNum(p.fieldQuarters)}Q)</p>
-            <p class="text-sm font-extrabold text-slate-900 mt-0.5">${fmtStatNum(p.qWins)}승 ${fmtStatNum(p.qDraws)}무 ${fmtStatNum(p.qLosses)}패 <span class="text-emerald-700">(${p.qWinRate}%)</span></p>
-            <p class="text-[11px] text-slate-500 mt-1">Q당 공격P <b>${p.qPointRate.toFixed(2)}</b>${p.gkQuarters > 0 ? ` · GK ${p.gkQuarters}Q (${p.gkCleanSheets}무실)` : ''}</p>
+          <div class="space-y-2">
+            <h4 class="text-xs font-extrabold text-slate-700">📈 최근 5경기 흐름</h4>
+            <div class="flex items-center gap-2.5 flex-wrap">${formHtml}</div>
           </div>
-        </div>
-        <div class="space-y-2">
-          <h4 class="text-xs font-extrabold text-slate-700">📈 최근 5경기 흐름</h4>
-          <div class="flex items-center gap-2.5 flex-wrap">${formHtml}</div>
-        </div>
-        <div class="space-y-2">
-          <h4 class="text-xs font-extrabold text-slate-700">🤝 최고의 콤비 TOP 3</h4>
-          <div class="space-y-1.5">${duoHtml}</div>
-        </div>
-      `;
+          <div class="space-y-2">
+            <h4 class="text-xs font-extrabold text-slate-700">🤝 최고의 콤비 TOP 3</h4>
+            <div class="space-y-1.5">${duoHtml}</div>
+          </div>
+        `;
+      } else if (_pdActiveTab === 'quarter') {
+        const qPts = (Number(p.qGoals) || 0) + (Number(p.qAssists) || 0);
+        panelHtml = `
+          <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200/70 space-y-2.5">
+            <div class="flex items-baseline justify-between">
+              <p class="text-[11px] font-semibold text-slate-500">필드 쿼터 기록 (${fmtStatNum(p.fieldQuarters || 0)}Q)</p>
+              <span class="text-sm font-extrabold text-emerald-700">${p.qWinRate || 0}% 승률</span>
+            </div>
+            <div class="grid grid-cols-4 gap-1.5 text-center">
+              <div class="bg-white rounded-lg py-2 border border-slate-200/60"><p class="text-[10px] text-slate-400">승/무/패</p><p class="text-xs font-extrabold text-slate-900 mt-0.5">${fmtStatNum(p.qWins || 0)}/${fmtStatNum(p.qDraws || 0)}/${fmtStatNum(p.qLosses || 0)}</p></div>
+              <div class="bg-white rounded-lg py-2 border border-slate-200/60"><p class="text-[10px] text-slate-400">Q당 공격P</p><p class="text-sm font-extrabold text-emerald-700">${(Number(p.qPointRate) || 0).toFixed(2)}</p></div>
+              <div class="bg-white rounded-lg py-2 border border-slate-200/60"><p class="text-[10px] text-slate-400">득점/도움</p><p class="text-xs font-extrabold text-blue-700 mt-0.5">${p.qGoals || 0}/${p.qAssists || 0}</p></div>
+              <div class="bg-white rounded-lg py-2 border border-slate-200/60"><p class="text-[10px] text-slate-400">공격P</p><p class="text-sm font-extrabold text-slate-900">${qPts}</p></div>
+            </div>
+          </div>
+          <div class="space-y-2">
+            <h4 class="text-xs font-extrabold text-slate-700">📈 최근 5경기 흐름</h4>
+            <div class="flex items-center gap-2.5 flex-wrap">${formHtml}</div>
+          </div>
+          <div class="space-y-2">
+            <h4 class="text-xs font-extrabold text-slate-700">🤝 최고의 콤비 TOP 3</h4>
+            <div class="space-y-1.5">${duoHtml}</div>
+          </div>
+        `;
+      } else if (_pdActiveTab === 'gk') {
+        const gkQ = Number(p.gkQuarters) || 0;
+        const gkConc = Number(p.gkConceded) || 0;
+        const gkCS = Number(p.gkCleanSheets) || 0;
+        const gkAvg = gkQ > 0 ? (gkConc / gkQ).toFixed(2) : '-';
+        const csRate = gkQ > 0 ? Math.round((gkCS / gkQ) * 100) : 0;
+        panelHtml = gkQ > 0 ? `
+          <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200/70 space-y-2.5">
+            <div class="flex items-baseline justify-between">
+              <p class="text-[11px] font-semibold text-slate-500">🧤 키퍼(GK) 쿼터 기록</p>
+              <span class="text-sm font-extrabold text-emerald-700">${gkAvg} 실점/Q</span>
+            </div>
+            <div class="grid grid-cols-4 gap-1.5 text-center">
+              <div class="bg-white rounded-lg py-2 border border-slate-200/60"><p class="text-[10px] text-slate-400">GK 출전</p><p class="text-sm font-extrabold text-slate-900">${gkQ}Q</p></div>
+              <div class="bg-white rounded-lg py-2 border border-slate-200/60"><p class="text-[10px] text-slate-400">총 실점</p><p class="text-sm font-extrabold text-rose-600">${gkConc}</p></div>
+              <div class="bg-white rounded-lg py-2 border border-slate-200/60"><p class="text-[10px] text-slate-400">무실점</p><p class="text-sm font-extrabold text-emerald-700">${gkCS}Q</p></div>
+              <div class="bg-white rounded-lg py-2 border border-slate-200/60"><p class="text-[10px] text-slate-400">무실점률</p><p class="text-sm font-extrabold text-slate-800">${csRate}%</p></div>
+            </div>
+          </div>
+          <p class="text-[11px] text-slate-500 px-1">※ 홈 화면 선방 1위 순위는 <b>3Q 이상</b> 출전한 키퍼를 대상으로 집계됩니다.</p>
+        ` : `<div class="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-xs text-slate-400">선택한 기간에 키퍼(GK) 출전 기록이 없습니다.</div>`;
+      } else {
+        panelHtml = hasCoach ? `
+          <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200/70 space-y-2.5">
+            <div class="flex items-baseline justify-between">
+              <p class="text-[11px] font-semibold text-slate-500">👔 감독 지휘 쿼터 기록</p>
+              <span class="text-sm font-extrabold text-emerald-700">${c.winRate || 0}% 승률</span>
+            </div>
+            <div class="grid grid-cols-4 gap-1.5 text-center">
+              <div class="bg-white rounded-lg py-2 border border-slate-200/60"><p class="text-[10px] text-slate-400">지휘</p><p class="text-sm font-extrabold text-slate-900">${c.quarters || 0}Q</p></div>
+              <div class="bg-white rounded-lg py-2 border border-slate-200/60"><p class="text-[10px] text-slate-400">승/무/패</p><p class="text-xs font-extrabold text-slate-900 mt-0.5">${c.wins || 0}/${c.draws || 0}/${c.losses || 0}</p></div>
+              <div class="bg-white rounded-lg py-2 border border-slate-200/60"><p class="text-[10px] text-slate-400">득/실</p><p class="text-xs font-extrabold text-blue-700 mt-0.5">${c.gf || 0}/${c.ga || 0}</p></div>
+              <div class="bg-white rounded-lg py-2 border border-slate-200/60"><p class="text-[10px] text-slate-400">득실차</p><p class="text-sm font-extrabold ${(c.gd || 0) >= 0 ? 'text-emerald-700' : 'text-rose-600'}">${(c.gd || 0) > 0 ? '+' : ''}${c.gd || 0}</p></div>
+            </div>
+          </div>
+          <p class="text-[11px] text-slate-500 px-1">※ 홈 화면 감독 1위 순위는 <b>5Q 이상</b> 지휘한 감독을 대상으로 집계됩니다.</p>
+        ` : `<div class="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-xs text-slate-400">선택한 기간에 감독 지휘 기록이 없습니다.</div>`;
+      }
+
+      bodyEl.innerHTML = `${cupWinsCardHtml}${tabBarHtml}${panelHtml}`;
+    }
+
+    const _pdBodyListenerEl = document.getElementById('playerDetailModalBody');
+    if (_pdBodyListenerEl) {
+      _pdBodyListenerEl.addEventListener('click', (e) => {
+        const tBtn = e.target.closest('[data-pd-tab]');
+        if (!tBtn) return;
+        _pdActiveTab = tBtn.getAttribute('data-pd-tab') || 'match';
+        renderPlayerDetailModalBody();
+      });
+    }
+
+    function openPlayerDetailModal(playerName, initialTab) {
+      const periodMode = (document.getElementById('periodModeSelect') || {}).value || 'quarter';
+      const periodValue = (document.getElementById('periodValueSelect') || {}).value || 'ALL';
+      const matchTypeFilter = (document.getElementById('playerMatchTypeFilterSelect') || {}).value || 'ALL';
+
+      const p = lastRenderedPlayersMap.get(playerName) || {
+        name: playerName, matches: 0, wins: 0, draws: 0, losses: 0, winRate: 0,
+        goals: 0, assists: 0, points: 0, fieldQuarters: 0, qWins: 0, qDraws: 0, qLosses: 0,
+        qWinRate: 0, qGoals: 0, qAssists: 0, qPointRate: 0,
+        gkQuarters: 0, gkConceded: 0, gkCleanSheets: 0, recent5: [], duos: [], cupWins: 0
+      };
+      const coachList = aggregateCoachStats(matchTypeFilter, periodMode, periodValue);
+      const c = coachList.find((x) => x.name === playerName) || null;
+
+      const modal = document.getElementById('playerDetailModal');
+      const titleEl = document.getElementById('playerDetailModalTitle');
+      const teamBadge = document.getElementById('playerDetailTeamBadge');
+      const subEl = document.getElementById('playerDetailSubtitle');
+      if (!modal) return;
+
+      const periodSel = document.getElementById('periodValueSelect');
+      const periodLabel = periodSel && periodSel.options[periodSel.selectedIndex] ? periodSel.options[periodSel.selectedIndex].text : '전체';
+      const mtSel = document.getElementById('playerMatchTypeFilterSelect');
+      const mtLabel = mtSel && mtSel.options[mtSel.selectedIndex] ? mtSel.options[mtSel.selectedIndex].text : '통합';
+
+      titleEl.textContent = p.name;
+      const [pLblA, pLblB] = getCurrentPlayerPeriodTeamLabels();
+      if (p.quarterlyTeam === 'A') {
+        teamBadge.textContent = pLblA;
+        teamBadge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700';
+      } else if (p.quarterlyTeam === 'B') {
+        teamBadge.textContent = pLblB;
+        teamBadge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-md bg-rose-50 text-rose-700';
+      } else {
+        teamBadge.textContent = '이벤트';
+        teamBadge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 text-amber-700';
+      }
+      if (p.cupWins > 0) {
+        teamBadge.textContent = `${teamBadge.textContent} · 🏆 우승 ${p.cupWins}회`;
+      }
+      subEl.textContent = `${periodLabel} · ${mtLabel}`;
+
+      _pdCurrentPlayer = p;
+      _pdCurrentCoach = c;
+      if (initialTab === 'gk' || initialTab === 'coach' || initialTab === 'quarter' || initialTab === 'match') {
+        _pdActiveTab = initialTab;
+      } else {
+        _pdActiveTab = 'match';
+      }
+      renderPlayerDetailModalBody();
 
       modal.classList.remove('hidden');
       modal.classList.add('flex');
@@ -7517,7 +7644,7 @@
         const minAvg = mappedGk[0].gkAvg;
         const gkLeaders = mappedGk.filter((p) => Math.abs(p.gkAvg - minAvg) < 0.0001);
         topGkHtml = `<div class="flex flex-wrap justify-center gap-1 mt-1">${gkLeaders.map((l) =>
-          `<button type="button" data-home-leader="${escapeHtml(l.name)}" data-home-leader-mode="player" class="text-[11px] font-extrabold text-slate-900 hover:text-emerald-700 hover:underline cursor-pointer">${escapeHtml(l.name)}</button>`
+          `<button type="button" data-home-leader="${escapeHtml(l.name)}" data-home-leader-mode="gk" class="text-[11px] font-extrabold text-slate-900 hover:text-emerald-700 hover:underline cursor-pointer">${escapeHtml(l.name)}</button>`
         ).join('<span class="text-slate-300">·</span>')}</div><p class="text-[10px] font-bold text-slate-500 mt-0.5">${(Math.ceil((minAvg - 1e-9) * 10) / 10).toFixed(1)} 실점/Q${gkLeaders.length > 1 ? ' (공동)' : ''}</p>`;
       }
       const allCurDuos = aggregateDuoPairs('ALL', 'quarter', curQuarter);
@@ -7593,7 +7720,8 @@
       const leaderBtn = e.target.closest('[data-home-leader]');
       if (leaderBtn) {
         const lName = leaderBtn.getAttribute('data-home-leader');
-        if (lName) openPlayerDetailModal(lName);
+        const lMode = leaderBtn.getAttribute('data-home-leader-mode') || 'match';
+        if (lName) openPlayerDetailModal(lName, lMode === 'player' ? 'match' : lMode);
         return;
       }
       const goBtn = e.target.closest('[data-home-go]');
