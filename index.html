@@ -8683,10 +8683,12 @@
       return isStaffAdmin() && isMatchWithinTwoWeeks(dateStr);
     }
 
+    let lastAccessPingMs = 0;
     async function refreshVoteUserRole() {
       const u = getVoteUser();
       const apiUrl = getVoteApiUrl();
       if (!u || !u.name || !u.pin || !apiUrl) return;
+      lastAccessPingMs = Date.now();
       try {
         const res = await fetch(apiUrl, {
           method: 'POST',
@@ -9693,6 +9695,11 @@
           }
         }).catch(() => {});
         refreshVoteUserRole().catch(() => {});
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible' && getVoteUser() && (Date.now() - lastAccessPingMs >= 30 * 60 * 1000)) {
+            refreshVoteUserRole().catch(() => {});
+          }
+        });
         syncVotesFromServer(DEFAULT_SHEET_ID).catch(() => {});
       }
     }
